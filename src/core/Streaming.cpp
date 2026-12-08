@@ -45,6 +45,7 @@ static uint32 pspThreadRunUs(void)
 #include "main.h"
 #ifdef PSP
 #define PSP_MIN_TRAFFIC_MODELS 4
+static int s_pspStreamReqBudget = -1;	// per-frame cap on new non-priority requests during Update() (-1 = unlimited)
 static bool
 IsCarModelLoadedForTraffic(int32 mi)
 {
@@ -105,6 +106,9 @@ CEntity *pIslandLODmainlandEntity;
 CEntity *pIslandLODbeachEntity;
 int32 islandLODmainland;
 int32 islandLODbeach;
+#ifdef PSP
+static uint16 s_pspModelTouchFrame[NUMSTREAMINFO];
+#endif
 
 #ifndef MASTER
 bool gbPrintStats;
@@ -251,7 +255,11 @@ CStreaming::Init2(void)
 #ifdef FIX_BUGS
 	// do what gta3 does
 #ifdef PSP
-	ms_memoryAvailable = pspStreamingBudget();
+	ms_memoryAvailable = (size_t)pspStreamingBudget();
+#ifndef N3DS
+	if(ms_memoryAvailable > 26*MB)
+		ms_memoryAvailable = 26*MB;
+#endif
 	desiredNumVehiclesLoaded = 10;	// (busier traffic: a little more variety)
 #else
 	extern size_t _dwMemAvailPhys;
@@ -378,12 +386,20 @@ CStreaming::Update(void)
 
 	LoadBigBuildingsWhenNeeded();
 #ifdef PSP
+	// Frame-budgeted streaming: when dynHorizonT contracts or EMA work time > 32 ms,
+	// cap new non-priority model requests in this frame to 1-2 items so dense downtown
+	// driving sheds St: CPU spikes without delaying priority or cutscene assets.
+	if((pspEmaWorkMs > 32.0f || pspDynHorizonT < 0.70f) && ms_numPriorityRequests == 0 && !CCutsceneMgr::IsCutsceneProcessing())
+		s_pspStreamReqBudget = (pspEmaWorkMs > 36.0f || pspDynHorizonT < 0.35f) ? 1 : 2;
+	else
+		s_pspStreamReqBudget = -1;
 	// The scans of the sectors around the camera (what to request, which
 	// far objects to drop) go through hundreds of entities in slow memory:
 	// every other frame is enough. The requests of the frame in between
 	// stay in the list (they're only cleared after a new scan).
 	static uint32 scanFrame;
-	bool scanNow = (++scanFrame & 1) || CCutsceneMgr::IsCutsceneProcessing();
+	uint32 scanMask = ((pspEmaWorkMs > 34.0f || pspDynHorizonT < 0.40f) && ms_numPriorityRequests == 0) ? 3u : 1u;
+	bool scanNow = ((++scanFrame & scanMask) == 0) || CCutsceneMgr::IsCutsceneProcessing();
 	if(scanNow){
 #endif
 	if(!ms_disableStreaming && TheCamera.GetPosition().z < 55.0f)
@@ -392,6 +408,7 @@ CStreaming::Update(void)
 	DeleteFarAwayRwObjects(TheCamera.GetPosition());
 #ifdef PSP
 	}
+	s_pspStreamReqBudget = -1;
 #endif
 
 	if(!ms_disableStreaming &&
@@ -738,6 +755,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 	// Mark objects as loaded
 	if(ms_aInfoForModel[streamId].m_loadState != STREAMSTATE_STARTED){
 		ms_aInfoForModel[streamId].m_loadState = STREAMSTATE_LOADED;
+#ifdef PSP
+		s_pspModelTouchFrame[streamId] = (uint16)CTimer::GetFrameCounter();
+#endif
 #ifndef USE_CUSTOM_ALLOCATOR
 		ms_memoryUsed += ms_aInfoForModel[streamId].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #endif
@@ -868,9 +888,22 @@ CStreaming::RequestModel(int32 id, int32 flags)
 
 		// reinsert into list
 		if(ms_aInfoForModel[id].m_next){
+#ifdef PSP
+			if(!CanRemoveModel(id)){
+				ms_aInfoForModel[id].RemoveFromList();
+			}else{
+				uint16 curFrame = (uint16)CTimer::GetFrameCounter();
+				if((uint16)(curFrame - s_pspModelTouchFrame[id]) >= 60u){
+					s_pspModelTouchFrame[id] = curFrame;
+					ms_aInfoForModel[id].RemoveFromList();
+					ms_aInfoForModel[id].AddToList(&ms_startLoadedList);
+				}
+			}
+#else
 			ms_aInfoForModel[id].RemoveFromList();
 			if(CanRemoveModel(id))
 				ms_aInfoForModel[id].AddToList(&ms_startLoadedList);
+#endif
 		}
 	}else if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_NOTLOADED ||
 	         ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){	// how can this be true again?
@@ -2010,6 +2043,40 @@ CStreaming::RemoveCurrentZonesModels(void)
 	ms_loadedGangCars = 0;
 }
 
+#ifdef PSP
+static eLevelName s_pspPendingIslandLevel = LEVEL_GENERIC;
+static CVector s_pspPendingIslandPos;
+static bool s_pspHasCommittedIslandSwap = false;
+
+static void
+pspResetIslandHysteresis(void)
+{
+	s_pspPendingIslandLevel = LEVEL_GENERIC;
+}
+
+static bool
+pspShouldCommitIslandSwap(eLevelName targetLevel, const CVector &camPos)
+{
+	// On the very first island sync (e.g. initial spawn/load), commit immediately
+	if(!s_pspHasCommittedIslandSwap){
+		s_pspHasCommittedIslandSwap = true;
+		s_pspPendingIslandLevel = LEVEL_GENERIC;
+		return true;
+	}
+	if(s_pspPendingIslandLevel != targetLevel){
+		s_pspPendingIslandLevel = targetLevel;
+		s_pspPendingIslandPos = camPos;
+		return false;
+	}
+	float dx = camPos.x - s_pspPendingIslandPos.x;
+	float dy = camPos.y - s_pspPendingIslandPos.y;
+	if(dx * dx + dy * dy < 30.0f * 30.0f)
+		return false;
+	s_pspPendingIslandLevel = LEVEL_GENERIC;
+	return true;
+}
+#endif
+
 void
 CStreaming::LoadBigBuildingsWhenNeeded(void)
 {
@@ -2018,8 +2085,27 @@ CStreaming::LoadBigBuildingsWhenNeeded(void)
 		return;
 
 	if(CTheZones::m_CurrLevel == LEVEL_GENERIC || 
-	   CTheZones::m_CurrLevel == CGame::currLevel)
+	   CTheZones::m_CurrLevel == CGame::currLevel){
+#ifdef PSP
+		pspResetIslandHysteresis();
+#endif
 		return;
+	}
+
+#ifdef PSP
+	// Seamless island crossing on PSP with ~30 m spatial hysteresis:
+	// require moving at least 30 m past the boundary crossing point into the new
+	// level before purging far-island buildings, preventing Memory Stick thrashing
+	// and geFreeList spikes when circling or flying along island bridges.
+	if(!pspShouldCommitIslandSwap(CTheZones::m_CurrLevel, TheCamera.GetPosition()))
+		return;
+	CGame::currLevel = CTheZones::m_CurrLevel;
+	RemoveUnusedBigBuildings(CGame::currLevel);
+	RemoveUnusedBuildings(CGame::currLevel);
+	RemoveUnusedModelsInLoadedList();
+	CStreaming::RequestBigBuildings(CGame::currLevel, TheCamera.GetPosition());
+	return;
+#endif
 
 	CTimer::Suspend();
 	CGame::currLevel = CTheZones::m_CurrLevel;
@@ -2226,11 +2312,19 @@ CStreaming::RequestModelStream(int32 ch)
 		ms_bLoadingBigModel = true;
 	}
 
-	// Load up to 4 adjacent files
+	// Load up to 4 adjacent files (capped to 1-2 on PSP when EMA frame time > 32 ms
+	// and no priority/cutscene requests are pending so driving fast stays hitch-free)
 	haveBigFile = 0;
 	havePed = 0;
 	totalSize = 0;
+#ifdef PSP
+	int maxBatch = ((pspEmaWorkMs > 32.0f || pspDynHorizonT < 0.70f) && ms_numPriorityRequests == 0 && !CCutsceneMgr::IsCutsceneProcessing())
+		? ((pspEmaWorkMs > 36.0f || pspDynHorizonT < 0.35f) ? 1 : 2)
+		: 4;
+	for(i = 0; i < maxBatch; i++){
+#else
 	for(i = 0; i < 4; i++){
+#endif
 		// no more files we can read
 		if(streamId == -1 || ms_aInfoForModel[streamId].m_loadState != STREAMSTATE_INQUEUE)
 			break;
@@ -2317,10 +2411,25 @@ CStreaming::ProcessLoadingChannel(int32 ch)
 		ms_channel[ch].streamIds[0] = -1;
 	}else{
 		ms_channel[ch].state = CHANNELSTATE_IDLE;
+#ifdef PSP
+		bool paceChannel = !CCutsceneMgr::IsCutsceneProcessing() && ms_numPriorityRequests == 0 &&
+			(pspEmaWorkMs > 30.0f || pspDynHorizonT < 0.70f);
+		unsigned int pspConvBudgetUs = (pspEmaWorkMs > 36.0f || pspDynHorizonT < 0.35f) ? 1500u : 2200u;
+		unsigned int pspConvStart = paceChannel ? pspTimeUs() : 0u;
+		int pspConverted = 0;
+#endif
 		for(i = 0; i < 4; i++){
 			id = ms_channel[ch].streamIds[i];
 			if(id == -1)
 				continue;
+#ifdef PSP
+			// Spread multi-model channel conversion across consecutive frames during
+			// busy downtown/driving frames so St: never stalls in one frame.
+			if(paceChannel && pspConverted > 0 && (pspTimeUs() - pspConvStart) >= pspConvBudgetUs){
+				ms_channel[ch].state = CHANNELSTATE_READING;
+				return false;
+			}
+#endif
 
 			cdsize = ms_aInfoForModel[id].GetCdSize();
 			if(id < STREAM_OFFSET_TXD && CModelInfo::GetModelInfo(id)->GetModelType() == MITYPE_VEHICLE &&
@@ -2346,6 +2455,9 @@ CStreaming::ProcessLoadingChannel(int32 ch)
 				MakeSpaceFor(cdsize * CDSTREAM_SECTOR_SIZE);
 				ConvertBufferToObject(&ms_pStreamingBuffer[ch][ms_channel[ch].offsets[i]*CDSTREAM_SECTOR_SIZE],
 					id);
+#ifdef PSP
+				pspConverted++;
+#endif
 				if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_STARTED){
 					// queue for second part
 					ms_channel[ch].state = CHANNELSTATE_STARTED;
@@ -2690,7 +2802,11 @@ CStreaming::UpdateMemoryUsed(void)
 #endif
 }
 
+#ifdef PSP
+#define STREAM_DIST 75.0f
+#else
 #define STREAM_DIST 80.0f
+#endif
 
 void
 CStreaming::AddModelsToRequestList(const CVector &pos, int32 flags)
@@ -2723,6 +2839,10 @@ CStreaming::AddModelsToRequestList(const CVector &pos, int32 flags)
 
 			if(CRenderer::m_loadingPriority && ms_numModelsRequested > 5)
 				return;
+#ifdef PSP
+			if(flags == 0 && s_pspStreamReqBudget == 0)
+				return;
+#endif
 
 			dx = ix - CWorld::GetSectorIndexX(pos.x);
 			d = dx*dx + dy*dy;
@@ -2765,8 +2885,19 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float x, float y, float 
 				pos = CVector2D(e->GetPosition());
 				if(xmin < pos.x && pos.x < xmax &&
 				   ymin < pos.y && pos.y < ymax &&
-				   (CVector2D(x, y) - pos).MagnitudeSqr() < lodDistSq)
+				   (CVector2D(x, y) - pos).MagnitudeSqr() < lodDistSq){
+#ifdef PSP
+					if(flags == 0 && s_pspStreamReqBudget >= 0){
+						int32 mid = e->GetModelIndex();
+						if(ms_aInfoForModel[mid].m_loadState == STREAMSTATE_NOTLOADED){
+							if(s_pspStreamReqBudget == 0)
+								return;
+							s_pspStreamReqBudget--;
+						}
+					}
+#endif
 					RequestModel(e->GetModelIndex(), flags);
+				}
 			}
 		}
 	}
@@ -2787,8 +2918,19 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, int32 flags)
 		e->m_scanCode = CWorld::GetCurrentScanCode();
 		if(!e->bStreamingDontDelete && IsAreaVisible(e->m_area) && !e->bDontStream && e->bIsVisible){
 			CTimeModelInfo *mi = (CTimeModelInfo*)CModelInfo::GetModelInfo(e->GetModelIndex());
-			if (mi->GetModelType() != MITYPE_TIME || CClock::GetIsTimeInRange(mi->GetTimeOn(), mi->GetTimeOff()))
+			if (mi->GetModelType() != MITYPE_TIME || CClock::GetIsTimeInRange(mi->GetTimeOn(), mi->GetTimeOff())){
+#ifdef PSP
+				if(flags == 0 && s_pspStreamReqBudget >= 0){
+					int32 mid = e->GetModelIndex();
+					if(ms_aInfoForModel[mid].m_loadState == STREAMSTATE_NOTLOADED){
+						if(s_pspStreamReqBudget == 0)
+							return;
+						s_pspStreamReqBudget--;
+					}
+				}
+#endif
 				RequestModel(e->GetModelIndex(), flags);
+			}
 		}
 	}
 }
@@ -3200,7 +3342,11 @@ CStreaming::MakeSpaceFor(int32 size)
 #define MB (1024 * 1024)
 	if(ms_memoryAvailable == 0) {
 #ifdef PSP
-		ms_memoryAvailable = pspStreamingBudget();
+		ms_memoryAvailable = (size_t)pspStreamingBudget();
+#ifndef N3DS
+		if(ms_memoryAvailable > 26 * MB)
+			ms_memoryAvailable = 26 * MB;
+#endif
 #else
 		extern size_t _dwMemAvailPhys;
 		ms_memoryAvailable = (_dwMemAvailPhys - 10 * MB) / 2;

@@ -1511,8 +1511,13 @@ CCam::Process_FollowPedWithMouse(const CVector &CameraTarget, float TargetOrient
 		entity = CWorld::TestSphereAgainstWorld(Source + Front*Near, radius, nil, true, true, false, true, false, false);
 
 		i++;
+#ifdef PSP
+		if(i > 2)
+			entity = nil;
+#else
 		if(i > 5)
 			entity = nil;
+#endif
 	}
 
 	float TargetDist = (TargetCoors - Source).Magnitude();
@@ -4907,8 +4912,13 @@ CCam::Process_FollowPed_Rotation(const CVector &CameraTarget, float TargetOrient
 		entity = CWorld::TestSphereAgainstWorld(Source + Front*Near, radius, nil, true, true, false, true, false, false);
 
 		i++;
+#ifdef PSP
+		if(i > 2)
+			entity = nil;
+#else
 		if(i > 5)
 			entity = nil;
+#endif
 	}
 
 	GetVectorsReadyForRW();
@@ -5464,8 +5474,13 @@ CCam::Process_FollowCar_SA(const CVector& CameraTarget, float TargetOrientation,
 			entity = CWorld::TestSphereAgainstWorld(Source + Front*Near, radius, nil, true, true, false, true, false, true);
 
 			i++;
+#ifdef PSP
+			if(i > 2)
+				entity = nil;
+#else
 			if(i > 5)
 				entity = nil;
+#endif
 		}
 #undef IS_TRAFFIC_LIGHT
 	}

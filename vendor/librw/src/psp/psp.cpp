@@ -30,6 +30,12 @@ namespace psp {
 
 int32 nativeRasterOffset;
 int32 maxTextureSize = 128;
+#if defined(PSP_LITE) || defined(N3DS)
+bool32 mipGenEnabled = 0;
+#else
+bool32 mipGenEnabled = 1;
+#endif
+bool32 disableMipGen = 0;
 
 static void*
 alignedAlloc(uint32 size)
@@ -271,6 +277,7 @@ rasterCreate(Raster *raster)
 	natras->psm = psmFromRwFormat(raster->format);
 	raster->depth = depthFromPsm(natras->psm);
 	natras->hasAlpha = Raster::formatHasAlpha(raster->format) || (raster->format & (Raster::PAL4|Raster::PAL8));
+	natras->cutoutAlpha = (!natras->hasAlpha || natras->psm == PSM_5650 || natras->psm == PSM_5551) ? 1 : 0;
 
 	if(raster->flags & Raster::DONTALLOCATE)
 		return raster;
@@ -615,14 +622,20 @@ rasterFromImage(Raster *raster, Image *image)
 		memset(natras->palette, 0, n*4);
 		memcpy(natras->palette, img->palette, (1<<img->depth)*4 > n*4 ? n*4 : (1<<img->depth)*4);
 		natras->hasAlpha = 0;
-		for(int32 i = 0; i < n; i++)
-			if((natras->palette[i]>>24) != 0xFF){
+		natras->cutoutAlpha = 1;
+		for(int32 i = 0; i < n; i++){
+			uint8 a = (uint8)(natras->palette[i] >> 24);
+			if(a != 0xFF){
 				natras->hasAlpha = 1;
-				break;
+				if(a > 2 && a < 253)
+					natras->cutoutAlpha = 0;
 			}
+		}
 		writebackRange(natras->palette, n*4);
-	}else
+	}else{
 		natras->hasAlpha = (natras->psm != PSM_5650) && image->hasAlpha();
+		natras->cutoutAlpha = (!natras->hasAlpha || natras->psm == PSM_5650 || natras->psm == PSM_5551) ? 1 : 0;
+	}
 	natras->swizzled = 0;	// runtime rasters may be locked, keep linear
 	writeLevel(natras, 0, img);
 	writebackRange(natras->data, natras->dataSize);
@@ -849,13 +862,19 @@ rasterFromImageEx(Image *image, int32 maxSize, bool32 palettize, int32 numLevels
 		int32 n = psm == PSM_T4 ? 16 : 256;
 		memcpy(natras->palette, img->palette, n*4);
 		natras->hasAlpha = 0;
-		for(int32 i = 0; i < n; i++)
-			if(((uint8*)natras->palette)[i*4+3] != 0xFF){
+		natras->cutoutAlpha = 1;
+		for(int32 i = 0; i < n; i++){
+			uint8 a = ((uint8*)natras->palette)[i*4+3];
+			if(a != 0xFF){
 				natras->hasAlpha = 1;
-				break;
+				if(a > 2 && a < 253)
+					natras->cutoutAlpha = 0;
 			}
-	}else
+		}
+	}else{
 		natras->hasAlpha = psm != PSM_5650;
+		natras->cutoutAlpha = (!natras->hasAlpha || psm == PSM_5650 || psm == PSM_5551) ? 1 : 0;
+	}
 
 	// level 0 and mipmaps
 	Image *lvl = img;
@@ -964,6 +983,16 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 	}
 	raster->originalStride = raster->stride;
 	natras->hasAlpha = info[3];
+	natras->cutoutAlpha = 1;
+	if(natras->hasAlpha){
+		for(int32 i = 0; i < 16; i++){
+			uint8 a = (uint8)(pal[i] >> 24);
+			if(a > 2 && a < 253){
+				natras->cutoutAlpha = 0;
+				break;
+			}
+		}
+	}
 	memcpy(natras->palette, pal, 64);
 	writebackRange(natras->palette, 256*4);
 	uint32 stride8 = natras->levelBufWidth[0];
@@ -982,6 +1011,178 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 	tex->raster = raster;
 	t4Expanded++;
 	return tex;
+}
+#endif
+
+#if !defined(N3DS)
+static inline int32
+iabs32(int32 v) { return v < 0 ? -v : v; }
+
+// Pure integer 2x2 palette-preserving box filter: averages the 4 RGBA8888 palette
+// entries and selects whichever of the 4 source indices best matches the mean color.
+static inline uint8
+pickBestPalIdx(const uint32 *pal, uint8 i0, uint8 i1, uint8 i2, uint8 i3)
+{
+	if(i0 == i1 && (i0 == i2 || i0 == i3))
+		return i0;
+	if(i2 == i3 && (i2 == i0 || i2 == i1))
+		return i2;
+	uint32 c0 = pal[i0], c1 = pal[i1], c2 = pal[i2], c3 = pal[i3];
+	int32 ar = ((int32)(c0 & 0xFFu) + (int32)(c1 & 0xFFu) + (int32)(c2 & 0xFFu) + (int32)(c3 & 0xFFu) + 2) >> 2;
+	int32 ag = ((int32)((c0 >> 8) & 0xFFu) + (int32)((c1 >> 8) & 0xFFu) + (int32)((c2 >> 8) & 0xFFu) + (int32)((c3 >> 8) & 0xFFu) + 2) >> 2;
+	int32 ab = ((int32)((c0 >> 16) & 0xFFu) + (int32)((c1 >> 16) & 0xFFu) + (int32)((c2 >> 16) & 0xFFu) + (int32)((c3 >> 16) & 0xFFu) + 2) >> 2;
+	int32 aa = ((int32)((c0 >> 24) & 0xFFu) + (int32)((c1 >> 24) & 0xFFu) + (int32)((c2 >> 24) & 0xFFu) + (int32)((c3 >> 24) & 0xFFu) + 2) >> 2;
+	uint8 idxs[4] = { i0, i1, i2, i3 };
+	uint32 cols[4] = { c0, c1, c2, c3 };
+	int32 bestErr = 0x7FFFFFFF;
+	uint8 bestIdx = i0;
+	for(int32 k = 0; k < 4; k++){
+		uint32 c = cols[k];
+		int32 e = iabs32((int32)(c & 0xFFu) - ar) +
+		          iabs32((int32)((c >> 8) & 0xFFu) - ag) +
+		          iabs32((int32)((c >> 16) & 0xFFu) - ab) +
+		          iabs32((int32)((c >> 24) & 0xFFu) - aa);
+		if(e < bestErr){
+			bestErr = e;
+			bestIdx = idxs[k];
+		}
+	}
+	return bestIdx;
+}
+
+static void
+generateSwizzledMipmaps(PspRaster *natras)
+{
+	int32 psm = natras->psm;
+	if((psm == PSM_T8 || psm == PSM_T4) && natras->palette == nil){
+		natras->numLevels = 1;
+		return;
+	}
+	int32 h0 = natras->levelHeight[0];
+	uint32 bpp = psmBitsPerPixel(psm);
+	uint32 stride0 = (uint32)natras->levelBufWidth[0] * bpp / 8;
+	int32 hh0 = (h0 + 7) & ~7;
+	if(stride0 < 16u || (stride0 & 15u) != 0 || hh0 < 8 || (hh0 & 7) != 0){
+		natras->numLevels = 1;
+		return;
+	}
+	uint32 lin0Size = stride0 * (uint32)hh0;
+	uint8 *srcLin = (uint8*)rwMalloc(lin0Size, MEMDUR_FUNCTION | ID_DRIVER);
+	if(srcLin == nil){
+		natras->numLevels = 1;
+		return;
+	}
+	if(natras->swizzled)
+		unswizzle(srcLin, natras->data, stride0, hh0);
+	else{
+		memcpy(srcLin, natras->data, lin0Size);
+		swizzle(natras->data, srcLin, stride0, hh0);
+		natras->swizzled = 1;
+	}
+
+	uint32 stride1Max = (uint32)natras->levelBufWidth[1] * bpp / 8;
+	int32 hh1Max = (natras->levelHeight[1] + 7) & ~7;
+	uint8 *dstLin = (uint8*)rwMalloc(stride1Max * (uint32)hh1Max, MEMDUR_FUNCTION | ID_DRIVER);
+	if(dstLin == nil){
+		rwFree(srcLin);
+		natras->numLevels = 1;
+		return;
+	}
+
+	uint32 sStride = stride0;
+	int32 validLevels = 1;
+	for(int32 lv = 1; lv < natras->numLevels; lv++){
+		int32 dw = natras->levelWidth[lv], dh = natras->levelHeight[lv];
+		uint32 dStride = (uint32)natras->levelBufWidth[lv] * bpp / 8;
+		int32 dhh = (dh + 7) & ~7;
+		// Enforce strict PSP GE 16-byte x 8-row swizzle tile requirements
+		if(dw < 16 || dh < 16 || dStride < 16u || (dStride & 15u) != 0 || dhh < 8 || (dhh & 7) != 0)
+			break;
+		memset(dstLin, 0, dStride * (uint32)dhh);
+
+		if(psm == PSM_T8){
+			const uint32 *pal = natras->palette;
+			for(int32 y = 0; y < dh; y++){
+				const uint8 *r0 = srcLin + (uint32)(y * 2) * sStride;
+				const uint8 *r1 = r0 + sStride;
+				uint8 *out = dstLin + (uint32)y * dStride;
+				for(int32 x = 0; x < dw; x++){
+					int32 sx = x * 2;
+					out[x] = pickBestPalIdx(pal, r0[sx], r0[sx+1], r1[sx], r1[sx+1]);
+				}
+			}
+		}else if(psm == PSM_T4){
+			const uint32 *pal = natras->palette;
+			for(int32 y = 0; y < dh; y++){
+				const uint8 *r0 = srcLin + (uint32)(y * 2) * sStride;
+				const uint8 *r1 = r0 + sStride;
+				uint8 *out = dstLin + (uint32)y * dStride;
+				for(int32 x = 0; x < dw; x++){
+					int32 sx = x * 2;
+					uint8 b0 = r0[sx >> 1], b1 = r1[sx >> 1];
+					uint8 i0 = b0 & 0xFu, i1 = (b0 >> 4) & 0xFu;
+					uint8 i2 = b1 & 0xFu, i3 = (b1 >> 4) & 0xFu;
+					uint8 p = pickBestPalIdx(pal, i0, i1, i2, i3) & 0xFu;
+					if((x & 1) == 0) out[x >> 1] = p;
+					else out[x >> 1] |= (uint8)(p << 4);
+				}
+			}
+		}else if(psm == PSM_5650){
+			for(int32 y = 0; y < dh; y++){
+				const uint16 *r0 = (const uint16*)(srcLin + (uint32)(y * 2) * sStride);
+				const uint16 *r1 = (const uint16*)(srcLin + (uint32)(y * 2 + 1) * sStride);
+				uint16 *out = (uint16*)(dstLin + (uint32)y * dStride);
+				for(int32 x = 0; x < dw; x++){
+					uint32 c0 = r0[x*2], c1 = r0[x*2+1], c2 = r1[x*2], c3 = r1[x*2+1];
+					uint32 rb = ((c0 & 0x1Fu) + (c1 & 0x1Fu) + (c2 & 0x1Fu) + (c3 & 0x1Fu) + 2u) >> 2;
+					uint32 gg = (((c0 >> 5) & 0x3Fu) + ((c1 >> 5) & 0x3Fu) + ((c2 >> 5) & 0x3Fu) + ((c3 >> 5) & 0x3Fu) + 2u) >> 2;
+					uint32 rr = (((c0 >> 11) & 0x1Fu) + ((c1 >> 11) & 0x1Fu) + ((c2 >> 11) & 0x1Fu) + ((c3 >> 11) & 0x1Fu) + 2u) >> 2;
+					out[x] = (uint16)(rb | (gg << 5) | (rr << 11));
+				}
+			}
+		}else if(psm == PSM_5551){
+			for(int32 y = 0; y < dh; y++){
+				const uint16 *r0 = (const uint16*)(srcLin + (uint32)(y * 2) * sStride);
+				const uint16 *r1 = (const uint16*)(srcLin + (uint32)(y * 2 + 1) * sStride);
+				uint16 *out = (uint16*)(dstLin + (uint32)y * dStride);
+				for(int32 x = 0; x < dw; x++){
+					uint32 c0 = r0[x*2], c1 = r0[x*2+1], c2 = r1[x*2], c3 = r1[x*2+1];
+					uint32 r = ((c0 & 0x1Fu) + (c1 & 0x1Fu) + (c2 & 0x1Fu) + (c3 & 0x1Fu) + 2u) >> 2;
+					uint32 g = (((c0 >> 5) & 0x1Fu) + ((c1 >> 5) & 0x1Fu) + ((c2 >> 5) & 0x1Fu) + ((c3 >> 5) & 0x1Fu) + 2u) >> 2;
+					uint32 b = (((c0 >> 10) & 0x1Fu) + ((c1 >> 10) & 0x1Fu) + ((c2 >> 10) & 0x1Fu) + ((c3 >> 10) & 0x1Fu) + 2u) >> 2;
+					uint32 a = (((c0 >> 15) + (c1 >> 15) + (c2 >> 15) + (c3 >> 15)) >= 2u) ? 0x8000u : 0u;
+					out[x] = (uint16)(r | (g << 5) | (b << 10) | a);
+				}
+			}
+		}else if(psm == PSM_4444){
+			for(int32 y = 0; y < dh; y++){
+				const uint16 *r0 = (const uint16*)(srcLin + (uint32)(y * 2) * sStride);
+				const uint16 *r1 = (const uint16*)(srcLin + (uint32)(y * 2 + 1) * sStride);
+				uint16 *out = (uint16*)(dstLin + (uint32)y * dStride);
+				for(int32 x = 0; x < dw; x++){
+					uint32 c0 = r0[x*2], c1 = r0[x*2+1], c2 = r1[x*2], c3 = r1[x*2+1];
+					uint32 r = ((c0 & 0xFu) + (c1 & 0xFu) + (c2 & 0xFu) + (c3 & 0xFu) + 2u) >> 2;
+					uint32 g = (((c0 >> 4) & 0xFu) + ((c1 >> 4) & 0xFu) + ((c2 >> 4) & 0xFu) + ((c3 >> 4) & 0xFu) + 2u) >> 2;
+					uint32 b = (((c0 >> 8) & 0xFu) + ((c1 >> 8) & 0xFu) + ((c2 >> 8) & 0xFu) + ((c3 >> 8) & 0xFu) + 2u) >> 2;
+					uint32 a = (((c0 >> 12) & 0xFu) + ((c1 >> 12) & 0xFu) + ((c2 >> 12) & 0xFu) + ((c3 >> 12) & 0xFu) + 2u) >> 2;
+					out[x] = (uint16)(r | (g << 4) | (b << 8) | (a << 12));
+				}
+			}
+		}
+
+		uint8 *dstOut = natras->data + natras->levelOffset[lv];
+		if(natras->swizzled)
+			swizzle(dstOut, dstLin, dStride, dhh);
+		else
+			memcpy(dstOut, dstLin, dStride * (uint32)dhh);
+
+		uint8 *tmp = srcLin; srcLin = dstLin; dstLin = tmp;
+		sStride = dStride;
+		validLevels = lv + 1;
+	}
+	natras->numLevels = validLevels;
+	rwFree(srcLin);
+	rwFree(dstLin);
 }
 #endif
 
@@ -1024,6 +1225,29 @@ readNativeTexture(Stream *stream)
 		t4Kept++;
 #endif
 
+	int32 allocLevels = numLevels;
+#if !defined(N3DS)
+	uint32 mipBpp = psmBitsPerPixel(psm);
+	bool genMips = mipGenEnabled && !disableMipGen && numLevels == 1 && info[2] != 0 &&
+		width >= 64 && height >= 64 && width <= 256 && height <= 256 &&
+		(width & (width - 1)) == 0 && (height & (height - 1)) == 0 &&
+		(psm == PSM_T8 || psm == PSM_T4 || psm == PSM_5650 || psm == PSM_5551 || psm == PSM_4444);
+	if(genMips){
+		int32 mw = width, mh = height;
+		while(allocLevels < 3){
+			int32 nw = mw >> 1, nh = mh >> 1;
+			uint32 rowBits = (uint32)nw * mipBpp;
+			// Require >= 16x16 pixels and exact 16-byte swizzle tile width (128 bits)
+			if(nw < 16 || nh < 16 || rowBits < 128u || (rowBits & 127u) != 0)
+				break;
+			mw = nw; mh = nh;
+			allocLevels++;
+		}
+		if(allocLevels <= 1)
+			genMips = false;
+	}
+#endif
+
 	Raster *raster = Raster::create(width, height, depthFromPsm(psm),
 		(format & ~0xFF) | Raster::TEXTURE | Raster::DONTALLOCATE, PLATFORM_PSP);
 	if(raster == nil){
@@ -1033,7 +1257,7 @@ readNativeTexture(Stream *stream)
 	PspRaster *natras = GETPSPRASTEREXT(raster);
 	natras->psm = psm;
 	raster->depth = depthFromPsm(psm);
-	if(!allocateLevels(raster, natras, width, height, numLevels)){
+	if(!allocateLevels(raster, natras, width, height, allocLevels)){
 		raster->destroy();
 		tex->destroy();
 		return nil;
@@ -1044,17 +1268,39 @@ readNativeTexture(Stream *stream)
 	if(natras->palette){
 		int32 n = psm == PSM_T4 ? 16 : 256;
 		stream->read8(natras->palette, n*4);
+		natras->cutoutAlpha = 1;
+		if(natras->hasAlpha){
+			for(int32 i = 0; i < n; i++){
+				uint8 a = (uint8)(natras->palette[i] >> 24);
+				if(a > 2 && a < 253){
+					natras->cutoutAlpha = 0;
+					break;
+				}
+			}
+		}
 		writebackRange(natras->palette, n*4);
+	}else{
+		natras->cutoutAlpha = (!natras->hasAlpha || psm == PSM_5650 || psm == PSM_5551) ? 1 : 0;
 	}
 	uint32 size = stream->readU32();
+#if !defined(N3DS)
+	uint32 expectedSize = genMips ? ((levelBytes(natras->levelBufWidth[0], height, psm) + 15u) & ~15u) : natras->dataSize;
+	uint32 expectedRaw = genMips ? levelBytes(natras->levelBufWidth[0], height, psm) : natras->dataSize;
+	if(size != expectedSize && size != expectedRaw){
+#else
 	if(size != natras->dataSize){
+#endif
 		RWERROR((ERR_GENERAL, "PSP texture size mismatch"));
 		raster->destroy();
 		tex->destroy();
 		return nil;
 	}
 	stream->read8(natras->data, size);
-	writebackRange(natras->data, size);
+#if !defined(N3DS)
+	if(genMips && natras->numLevels > 1)
+		generateSwizzledMipmaps(natras);
+#endif
+	writebackRange(natras->data, natras->dataSize);
 	tex->raster = raster;
 #ifdef N3DS
 	convertRasterNow(raster);

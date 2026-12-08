@@ -812,7 +812,7 @@ inline float
 _GetWaterDrawDist()
 {
 #ifdef PSP
-	return Min(pspDynDrawDistance + 200.0f, 1200.0f);
+	return Min(pspDynDrawDistance + 80.0f, 850.0f);
 #endif
 	if     ( TheCamera.GetPosition().z < 15.0f  ) return 1200.0f;
 	if     ( TheCamera.GetPosition().z > 60.0f  ) return 2000.0f;
@@ -1044,6 +1044,19 @@ CWaterLevel::RenderWater()
 						if ( aWaterBlockList[2*x+1][2*y+1] >= 0 )
 							fZ = ms_aWaterZs[ aWaterBlockList[2*x+1][2*y+1] ];
 						
+#ifdef PSP
+						// Switch to single-pass opaque flat water at 180m (vs 500m) and skip
+						// the full-screen underwater seabed under-pass when detail_water=0.
+						float fFlatDistSqr = pspTune.detailWater ? SQR(500.0f) : SQR(180.0f);
+						if ( fHugeSectorDistToCamSqr >= fFlatDistSqr )
+						{
+							RenderOneFlatHugeWaterPoly(fX, fY, fZ, color);
+						}
+						else if ( pspTune.detailWater && m_bRenderSeaBed )
+						{
+							RenderOneSlopedUnderWaterPoly(fX, fY, fZ, colorUnderwater);
+						}
+#else
 						if ( fHugeSectorDistToCamSqr >= SQR(500.0f) )
 						{
 							RenderOneFlatHugeWaterPoly(fX, fY, fZ, color);
@@ -1057,6 +1070,7 @@ CWaterLevel::RenderWater()
 							// see RenderTransparentWater()
 							;
 						}
+#endif
 					}
 				}
 			}
@@ -1082,97 +1096,74 @@ CWaterLevel::RenderWater()
 	bottom -> top && left -> right
 	*/
 
-	for ( int32 x = 0; x < 26; x++ )
+	auto emitExtraHuge = [&](float cx, float cy) {
+		float dx = cx - camPos.x;
+		float dy = cy - camPos.y;
+		float distSq = dx*dx + dy*dy;
+#ifdef PSP
+		if ( distSq < fHugeSectorMaxRenderDistSqr )
+#else
+		if ( Sqrt(distSq) < fHugeSectorMaxRenderDistSqr )
+#endif
+		{
+			if ( TheCamera.IsSphereVisible(CVector(cx, cy, 0.0f), SectorRadius(EXTRAHUGE_SECTOR_SIZE)) )
+			{
+				RenderOneFlatExtraHugeWaterPoly(
+					cx - EXTRAHUGE_SECTOR_SIZE*0.5f,
+					cy - EXTRAHUGE_SECTOR_SIZE*0.5f,
+					0.0f,
+					color);
+			}
+		}
+	};
+
+	const float invExtraHuge = 1.0f / EXTRAHUGE_SECTOR_SIZE;
+	const float cX0 = WATER_SIGN_X(0.0f) - 1280.0f - WATER_X_OFFSET + EXTRAHUGE_SECTOR_SIZE * 0.5f;
+	const float cY0 = WATER_SIGN_Y(0.0f) - 1280.0f + EXTRAHUGE_SECTOR_SIZE * 0.5f;
+	int32 ehXStart = Clamp((int32)Floor((camPos.x - fHugeSectorMaxRenderDist - cX0) * invExtraHuge), 0, 25);
+	int32 ehXEnd   = Clamp((int32)Ceil ((camPos.x + fHugeSectorMaxRenderDist - cX0) * invExtraHuge), -1, 25);
+	int32 ehYStart = Clamp((int32)Floor((camPos.y - fHugeSectorMaxRenderDist - cY0) * invExtraHuge), 5, 20);
+	int32 ehYEnd   = Clamp((int32)Ceil ((camPos.y + fHugeSectorMaxRenderDist - cY0) * invExtraHuge), 4, 20);
+
+	if ( ehXStart <= ehXEnd )
 	{
 		for ( int32 y = 0; y < 5; y++ )
 		{
-			float fX = WATER_SIGN_X(float(x) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f - WATER_X_OFFSET;
-			float fY = WATER_SIGN_Y(float(y) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f;
-			
-			if ( !bUseCamStartY )
+			float cy1 = cY0 + float(y) * EXTRAHUGE_SECTOR_SIZE;
+			float cy2 = -cy1;
+			bool doRow1 = !bUseCamStartY && Abs(cy1 - camPos.y) < fHugeSectorMaxRenderDist;
+			bool doRow2 = !bUseCamEndY && Abs(cy2 - camPos.y) < fHugeSectorMaxRenderDist;
+			if ( !doRow1 && !doRow2 )
+				continue;
+			for ( int32 x = ehXStart; x <= ehXEnd; x++ )
 			{
-				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2);
-				
-				float fCamDistToSector = (vecExtraHugeSectorCentre - camPos).Magnitude();
-				
-				if ( fCamDistToSector < fHugeSectorMaxRenderDistSqr )
-				{
-					if ( TheCamera.IsSphereVisible(CVector(vecExtraHugeSectorCentre.x, vecExtraHugeSectorCentre.y, 0.0f), SectorRadius(EXTRAHUGE_SECTOR_SIZE)) )
-					{
-						RenderOneFlatExtraHugeWaterPoly(
-							vecExtraHugeSectorCentre.x - EXTRAHUGE_SECTOR_SIZE/2,
-							vecExtraHugeSectorCentre.y - EXTRAHUGE_SECTOR_SIZE/2,
-							0.0f,
-							color);
-					}
-				}
-			}
-			
-			if ( !bUseCamEndY )
-			{
-				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, -(fY + EXTRAHUGE_SECTOR_SIZE/2));
-				
-				float fCamDistToSector = (vecExtraHugeSectorCentre - camPos).Magnitude();
-				
-				if ( fCamDistToSector < fHugeSectorMaxRenderDistSqr )
-				{
-					if ( TheCamera.IsSphereVisible(CVector(vecExtraHugeSectorCentre.x, vecExtraHugeSectorCentre.y, 0.0f), SectorRadius(EXTRAHUGE_SECTOR_SIZE)) )
-					{
-						RenderOneFlatExtraHugeWaterPoly(
-							vecExtraHugeSectorCentre.x - EXTRAHUGE_SECTOR_SIZE/2,
-							vecExtraHugeSectorCentre.y - EXTRAHUGE_SECTOR_SIZE/2,
-							0.0f,
-							color);
-					}
-				}
+				float cx = cX0 + float(x) * EXTRAHUGE_SECTOR_SIZE;
+				if ( doRow1 )
+					emitExtraHuge(cx, cy1);
+				if ( doRow2 )
+					emitExtraHuge(cx, cy2);
 			}
 		}
 	}
-	
-	for ( int32 y = 5; y < 21; y++ )
+
+	if ( ehYStart <= ehYEnd )
 	{
+		const float cX20 = -(WATER_SIGN_X(0.0f) - 1280.0f + WATER_X_OFFSET + EXTRAHUGE_SECTOR_SIZE * 0.5f);
 		for ( int32 x = 0; x < 5; x++ )
 		{
-			float fX = WATER_SIGN_X(float(x) * EXTRAHUGE_SECTOR_SIZE)  - 1280.0f - WATER_X_OFFSET;
-			float fX2 = WATER_SIGN_X(float(x) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f + WATER_X_OFFSET;
-			float fY = WATER_SIGN_Y(float(y) * EXTRAHUGE_SECTOR_SIZE)  - 1280.0f;
-			
-			if ( !bUseCamStartX )
+			float cx1 = cX0 + float(x) * EXTRAHUGE_SECTOR_SIZE;
+			float cx2 = cX20 - float(x) * EXTRAHUGE_SECTOR_SIZE;
+			bool doCol1 = !bUseCamStartX && Abs(cx1 - camPos.x) < fHugeSectorMaxRenderDist;
+			bool doCol2 = !bUseCamEndX && Abs(cx2 - camPos.x) < fHugeSectorMaxRenderDist;
+			if ( !doCol1 && !doCol2 )
+				continue;
+			for ( int32 y = ehYStart; y <= ehYEnd; y++ )
 			{
-				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2);
-				
-				float fCamDistToSector = (vecExtraHugeSectorCentre - camPos).Magnitude();
-				
-				if ( fCamDistToSector < fHugeSectorMaxRenderDistSqr )
-				{
-					if ( TheCamera.IsSphereVisible(CVector(vecExtraHugeSectorCentre.x, vecExtraHugeSectorCentre.y, 0.0f), SectorRadius(EXTRAHUGE_SECTOR_SIZE)) )
-					{
-						RenderOneFlatExtraHugeWaterPoly(
-							vecExtraHugeSectorCentre.x - EXTRAHUGE_SECTOR_SIZE/2,
-							vecExtraHugeSectorCentre.y - EXTRAHUGE_SECTOR_SIZE/2,
-							0.0f,
-							color);
-					}
-				}
-			}
-			
-			if ( !bUseCamEndX )
-			{
-				CVector2D vecExtraHugeSectorCentre(-(fX2 + EXTRAHUGE_SECTOR_SIZE/2), fY + EXTRAHUGE_SECTOR_SIZE/2);
-				
-				float fCamDistToSector = (vecExtraHugeSectorCentre - camPos).Magnitude();
-				
-				if ( fCamDistToSector < fHugeSectorMaxRenderDistSqr )
-				{
-					if ( TheCamera.IsSphereVisible(CVector(vecExtraHugeSectorCentre.x, vecExtraHugeSectorCentre.x, 0.0f), SectorRadius(EXTRAHUGE_SECTOR_SIZE)) )
-					{
-						RenderOneFlatExtraHugeWaterPoly(
-							vecExtraHugeSectorCentre.x - EXTRAHUGE_SECTOR_SIZE/2,
-							vecExtraHugeSectorCentre.y - EXTRAHUGE_SECTOR_SIZE/2,
-							0.0f,
-							color);
-					}
-				}
+				float cy = cY0 + float(y) * EXTRAHUGE_SECTOR_SIZE;
+				if ( doCol1 )
+					emitExtraHuge(cx1, cy);
+				if ( doCol2 )
+					emitExtraHuge(cx2, cy);
 			}
 		}
 	}
@@ -1182,7 +1173,11 @@ CWaterLevel::RenderWater()
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
 	
+#ifdef PSP
+	if ( WavesCalculatedThisFrame && pspTune.detailWater )
+#else
 	if ( WavesCalculatedThisFrame )
+#endif
 	{
 		RenderSeaBirds();
 		RenderShipsOnHorizon();
@@ -1298,7 +1293,12 @@ CWaterLevel::RenderTransparentWater(void)
 				{
 					if ( TheCamera.IsSphereVisible(CVector(vecHugeSectorCentre.x, vecHugeSectorCentre.y, 0.0f), SectorRadius(HUGE_SECTOR_SIZE)) )
 					{
+#ifdef PSP
+						float fFlatDistSqr = pspTune.detailWater ? SQR(500.0f) : SQR(180.0f);
+						if ( fHugeSectorDistToCamSqr >= fFlatDistSqr )
+#else
 						if ( fHugeSectorDistToCamSqr >= SQR(500.0f) )
+#endif
 						{
 							// see RenderWater()
 							;
@@ -1336,7 +1336,13 @@ CWaterLevel::RenderTransparentWater(void)
 												
 												float fLargeSectorDrawDistSqr = SQR((fWaterDrawDistLarge + 16.0f));
 												
+#ifdef PSP
+												// Skip 4x 32x32 blended shoreline subdivision when detail_water=0:
+												// draw coarse 64x64 flat water sectors directly to save eDRAM fillrate.
+												if ( pspTune.detailWater && fLargeSectorDistToCamSqr < fLargeSectorDrawDistSqr )
+#else
 												if ( fLargeSectorDistToCamSqr < fLargeSectorDrawDistSqr )
+#endif
 												{
 													_bSeaLife = true;
 													
@@ -2604,14 +2610,14 @@ CWaterLevel::RenderBoatWakes(void)
 
 			if ( fScal > SQR(3.0f) )
 			{				
-				float fNorm = 1.0f / sqrt(fScal);
+				float fNorm = 1.0f / sqrtf(fScal);
 				
 				vecDistB.x *= fNorm;
 				vecDistB.y *= fNorm;
 				
 				// disable render if distance between points too big
 				
-				if ( sqrt(fScal) > 13.0f )
+				if ( fScal > SQR(13.0f) )
 					bRender = false;
 			}
 			
@@ -2845,13 +2851,13 @@ CWaterLevel::RenderOneFlatSmallWaterPolyBlended(float fX, float fY, float fZ, fl
 	
 	
 	float fAlphaBlendMulA 
-			= Min(fFlatWaterBlendRange * Max(sqrt(fDistStartX + fDistStartY) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
+			= Min(fFlatWaterBlendRange * Max(sqrtf(fDistStartX + fDistStartY) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
 	float fAlphaBlendMulB
-			= Min(fFlatWaterBlendRange * Max(sqrt(fDistStartX + fDistEndY  ) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
+			= Min(fFlatWaterBlendRange * Max(sqrtf(fDistStartX + fDistEndY  ) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
 	float fAlphaBlendMulC
-			= Min(fFlatWaterBlendRange * Max(sqrt(fDistEndX   + fDistEndY  ) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
+			= Min(fFlatWaterBlendRange * Max(sqrtf(fDistEndX   + fDistEndY  ) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
 	float fAlphaBlendMulD
-			= Min(fFlatWaterBlendRange * Max(sqrt(fDistEndX   + fDistStartY) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
+			= Min(fFlatWaterBlendRange * Max(sqrtf(fDistEndX   + fDistStartY) - fBlendDrawDist, fMinWaterAlphaMult), 1.0f);
 
 
 	RwIm3DVertexSetPos  (&TempBufferRenderVertices[vidx + 0], fX, fY, fZ - _fWaterZOffset);
@@ -2943,6 +2949,21 @@ CWaterLevel::RenderAndEmptyRenderBuffer()
 		if ( RwIm3DTransform(TempBufferRenderVertices, TempBufferVerticesStored, nil, rwIM3D_VERTEXUV) )
 		{
 			RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
+#if defined(PSP) && !defined(N3DS)
+			{
+				// Second hardware-scrolled counter-angled wave layer via GE GU_TEXTURE matrix (zero CPU UV updates)
+				float t = (float)(CTimer::GetTimeInMilliseconds() & 0x3FFFF) * 0.001f;
+				float uOff = t * 0.14f;
+				float vOff = -t * 0.09f;
+				int32 prevZWrite = 0;
+				RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &prevZWrite);
+				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
+				rw::psp::setWaterWaveLayer(1, uOff, vOff, 1.35f, 1.35f, 0.5f, 0.8660254f, 36);
+				RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
+				rw::psp::setWaterWaveLayer(0, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0);
+				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)(uintptr)prevZWrite);
+			}
+#endif
 			RwIm3DEnd();
 		}
 	}

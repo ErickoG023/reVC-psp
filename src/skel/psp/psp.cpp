@@ -268,6 +268,11 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	1,	// colourFilter
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
+	1,	// dynamicLod
+	130.0f,	// fgDrawDist
+	460.0f,	// lodDrawDist
+	25,	// ps2FogBlend
+	1,	// dynamicFog
 };
 #elif defined(PSP_LITE)
 // PSP-1000 (32 MB): very short draw distance, few people and cars, no music
@@ -295,21 +300,26 @@ static const PspTune pspTuneDefaults = {
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
-	2,	// colourFilter
+	0,	// colourFilter (0 = pure neutral 1:1 output for PSP-2000 LCD)
 	1,	// motionBlur
+	1,	// dynamicLod
+	90.0f,	// fgDrawDist
+	250.0f,	// lodDrawDist
+	25,	// ps2FogBlend
+	1,	// dynamicFog
 };
 #else
 static const PspTune pspTuneDefaults = {
-	450.0f,	// drawDistance (the furthest; auto quality decides)
+	650.0f,	// drawDistance (650 m cross-bay LOD skyline ceiling)
 	0.6f,	// lodScale
-	1.0f,	// pedDensity (a busy city like VCS: auto quality takes detail
-	0.9f,	// carDensity  and distance away before people and cars)
+	1.00f,	// pedDensity (lively console street density; scales 0.55x-1.0x with dynHorizonT)
+	1.05f,	// carDensity (lively console traffic density; scales 0.55x-1.0x with dynHorizonT)
 	1,	// shadows
 	0,	// particles
 	0,	// detailWater
 	1,	// vsync
-	1,	// showFps
-	0,	// carReflections
+	0,	// showFps (default OFF; toggled via Display Settings FPS Counter)
+	0,	// carReflections (disabled by default: keeps all vehicles on bakePool replay)
 	0.0f,	// groundFix: not needed, the CPU clipping fixes the holes
 	1,	// audio
 	1,	// music
@@ -319,22 +329,191 @@ static const PspTune pspTuneDefaults = {
 	3,	// decalDepthBias
 	16000,	// audioRate
 	1,	// autoQuality
-	400.0f,	// minDrawDistance (auto quality never pulls the far distance in closer)
+	160.0f,	// minDrawDistance
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
-	2,	// colourFilter
+	0,	// colourFilter (0 = pure neutral 1:1 output for PSP-2000 LCD)
 	1,	// motionBlur
+	0,	// dynamicLod
+	160.0f,	// fgDrawDist (max detailed non-LOD buildings/props/cutouts at t=1)
+	580.0f,	// lodDrawDist (max low-poly LOD_* cross-bay skyline & distant 2dfx coronas at t=1)
+	25,	// ps2FogBlend (daytime/sunset VCS tint; auto-scales to 0 at night)
+	1,	// dynamicFog (performance-adaptive horizon & GU_FOG protecting 20-30 FPS)
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
 float gPspDefaultNear = 1.25f;
-float pspDynDrawDistance = 200.0f;
+float pspDynDrawDistance = 590.0f;
 float pspDynLodScale = 0.6f;
 float pspDynDensity = 1.0f;
 float pspPedsWanted;	// what the population wants around the player (log)
 float pspDynDetail = 1.0f;
 int pspFpsShown;
+float pspHudFps = 0.0f;
+float pspHudFrameMs = 0.0f;
+int pspHudFpsVisible = 0;
+float pspEmaFrameMs = 30.0f;
+float pspEmaWorkMs = 30.0f;
+float pspDynHorizonT = 1.0f;
+float pspActiveFgDist = 160.0f;
+float pspActiveLodDist = 580.0f;
+float pspActiveVehDist = 105.0f;
+float pspActivePedDist = 78.0f;
+float pspDynFgLodScale = 1.0f;
+float pspPropCullPx = 4.5f;
+signed char pspDynamicFogMenu = 1;
+signed char pspFogPresetMenu = 3;	// 0=LOW (200m), 1=MEDIUM (280m), 2=HIGH (360m), 3=DYNAMIC (default)
+signed char pspFpsLimitMenu = 0;	// 0=30 FPS (default), 1=20 FPS
+signed char pspFpsCounterMenu = 0;	// 0=OFF (default), 1=ON
+
+void
+pspApplyFogPresetImmediate(int preset)
+{
+	if(preset < 0) preset = 0;
+	if(preset > 3) preset = 3;
+	pspDynamicFogMenu = (preset == 3) ? 1 : 0;
+	pspTune.dynamicFog = pspDynamicFogMenu;
+	float fgMax = Max(160.0f, pspTune.fgDrawDist);
+	if(preset == 0){
+		pspActiveFgDist = 105.0f;
+		pspActiveLodDist = 200.0f;
+		pspActiveVehDist = 65.0f;
+		pspActivePedDist = 48.0f;
+		pspDynDensity = 0.75f;
+		pspDynDrawDistance = 210.0f;
+		pspDynFgLodScale = pspActiveFgDist / fgMax;
+		pspPropCullPx = 6.0f;
+	}else if(preset == 1){
+		pspActiveFgDist = 130.0f;
+		pspActiveLodDist = 280.0f;
+		pspActiveVehDist = 85.0f;
+		pspActivePedDist = 62.0f;
+		pspDynDensity = 0.90f;
+		pspDynDrawDistance = 290.0f;
+		pspDynFgLodScale = pspActiveFgDist / fgMax;
+		pspPropCullPx = 5.2f;
+	}else if(preset == 2){
+		pspActiveFgDist = 155.0f;
+		pspActiveLodDist = 360.0f;
+		pspActiveVehDist = 100.0f;
+		pspActivePedDist = 74.0f;
+		pspDynDensity = 1.0f;
+		pspDynDrawDistance = 370.0f;
+		pspDynFgLodScale = pspActiveFgDist / fgMax;
+		pspPropCullPx = 4.5f;
+	}else{
+		pspDynDrawDistance = pspActiveLodDist + 10.0f;
+	}
+}
+PspPerfAccum pspPerfAccum;
+
+static inline uint32
+pspUsToTenths(uint32 us, uint32 div)
+{
+	return (us + (div >> 1)) / div;
+}
+
+static int pspCrashModRes = -1;
+static int pspCrashStatus = -1;
+
+void
+pspPerfLogTick(void)
+{
+#ifndef N3DS
+	static SceUID perfFd = -1;
+	static uint32 totalFrames = 0;
+	totalFrames++;
+	pspPerfAccum.rTotal += rw::psp::lastFrameRenderUs;
+	pspPerfAccum.rGeWait += rw::psp::lastFrameGeWaitUs;
+	if(++pspPerfAccum.frames < 120u)
+		return;
+	if(perfFd < 0){
+		perfFd = sceIoOpen("psp_perf.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+		if(perfFd >= 0){
+			char hdr[96];
+			int hlen = snprintf(hdr, sizeof(hdr), "CC:%s(mod=0x%08x,st=0x%08x) LOG:ms0:/psp_crash.log\n",
+				(pspCrashModRes >= 0 && pspCrashStatus >= 0) ? "OK" : "ERR",
+				(unsigned)pspCrashModRes, (unsigned)pspCrashStatus);
+			if(hlen > 0)
+				sceIoWrite(perfFd, hdr, hlen);
+		}
+	}
+	if(perfFd >= 0){
+		// Avg tenths of a millisecond over 120 frames: us / (120 * 100) = us / 12000
+		uint32 n = pspPerfAccum.frames;
+		uint32 div = n * 100u;
+		uint32 sub = pspPerfAccum.lWorld + pspPerfAccum.lCars + pspPerfAccum.lPeds +
+		             pspPerfAccum.lCam + pspPerfAccum.lAudio +
+		             pspPerfAccum.lStream + pspPerfAccum.lScript +
+		             pspPerfAccum.lPart + pspPerfAccum.lCorona;
+		uint32 lotUs = pspPerfAccum.lTotal > sub ? pspPerfAccum.lTotal - sub : 0u;
+		uint32 lw  = pspUsToTenths(pspPerfAccum.lWorld, div);
+		uint32 lc  = pspUsToTenths(pspPerfAccum.lCars, div);
+		uint32 lp  = pspUsToTenths(pspPerfAccum.lPeds, div);
+		uint32 lm  = pspUsToTenths(pspPerfAccum.lCam, div);
+		uint32 la  = pspUsToTenths(pspPerfAccum.lAudio, div);
+		uint32 lst = pspUsToTenths(pspPerfAccum.lStream, div);
+		uint32 lsc = pspUsToTenths(pspPerfAccum.lScript, div);
+		uint32 lpt = pspUsToTenths(pspPerfAccum.lPart, div);
+		uint32 lco = pspUsToTenths(pspPerfAccum.lCorona, div);
+		uint32 lot = pspUsToTenths(lotUs, div);
+		uint32 lrn = pspUsToTenths(pspPerfAccum.lCpuRun, div);
+		uint32 rr  = pspUsToTenths(pspPerfAccum.rRoads, div);
+		uint32 rb  = pspUsToTenths(pspPerfAccum.rBldg, div);
+		uint32 rc  = pspUsToTenths(pspPerfAccum.rCut, div);
+		uint32 rfd = pspUsToTenths(pspPerfAccum.rFade, div);
+		uint32 rwt = pspUsToTenths(pspPerfAccum.rWater, div);
+		uint32 rsh = pspUsToTenths(pspPerfAccum.rShad, div);
+		uint32 rcr = pspUsToTenths(pspPerfAccum.rCorona, div);
+		uint32 rfx = pspUsToTenths(pspPerfAccum.rFx, div);
+		uint32 r2  = pspUsToTenths(pspPerfAccum.r2D, div);
+		uint32 r10 = pspUsToTenths(pspPerfAccum.rTotal, div);
+		uint32 g10 = pspUsToTenths(pspPerfAccum.rGeWait, div);
+		uint32 l10 = pspUsToTenths(pspPerfAccum.lTotal, div);
+		int fps10 = (int)(pspHudFps * 10.0f + 0.5f);
+		int v10 = (int)(rw::psp::cpuVisMs * 10.0f + 0.5f);
+		extern int pspFreeHeapKB(void);
+		int freeHeapKB = pspFreeHeapKB();
+		char buf[352];
+		int len = snprintf(buf, sizeof(buf),
+			"F:%u FPS:%d.%d L:%u.%u(W:%u.%u Ca:%u.%u P:%u.%u Cm:%u.%u A:%u.%u St:%u.%u Sc:%u.%u Pt:%u.%u Co:%u.%u Ot:%u.%u Rn:%u.%u) V:%d.%d R:%u.%u(Rd:%u.%u Bl:%u.%u Ct:%u.%u Fd:%u.%u Wt:%u.%u Sh:%u.%u Cr:%u.%u Fx:%u.%u 2D:%u.%u) G:%u.%u H:%d\n",
+			(unsigned)totalFrames,
+			fps10/10, fps10%10,
+			(unsigned)(l10/10), (unsigned)(l10%10),
+			(unsigned)(lw/10),  (unsigned)(lw%10),
+			(unsigned)(lc/10),  (unsigned)(lc%10),
+			(unsigned)(lp/10),  (unsigned)(lp%10),
+			(unsigned)(lm/10),  (unsigned)(lm%10),
+			(unsigned)(la/10),  (unsigned)(la%10),
+			(unsigned)(lst/10), (unsigned)(lst%10),
+			(unsigned)(lsc/10), (unsigned)(lsc%10),
+			(unsigned)(lpt/10), (unsigned)(lpt%10),
+			(unsigned)(lco/10), (unsigned)(lco%10),
+			(unsigned)(lot/10), (unsigned)(lot%10),
+			(unsigned)(lrn/10), (unsigned)(lrn%10),
+			v10/10, v10%10,
+			(unsigned)(r10/10), (unsigned)(r10%10),
+			(unsigned)(rr/10),  (unsigned)(rr%10),
+			(unsigned)(rb/10),  (unsigned)(rb%10),
+			(unsigned)(rc/10),  (unsigned)(rc%10),
+			(unsigned)(rfd/10), (unsigned)(rfd%10),
+			(unsigned)(rwt/10), (unsigned)(rwt%10),
+			(unsigned)(rsh/10), (unsigned)(rsh%10),
+			(unsigned)(rcr/10), (unsigned)(rcr%10),
+			(unsigned)(rfx/10), (unsigned)(rfx%10),
+			(unsigned)(r2/10),  (unsigned)(r2%10),
+			(unsigned)(g10/10), (unsigned)(g10%10),
+			freeHeapKB);
+		if(len > 0){
+			if(len >= (int)sizeof(buf))
+				len = (int)sizeof(buf) - 1;
+			sceIoWrite(perfFd, buf, len);
+		}
+	}
+	memset(&pspPerfAccum, 0, sizeof(pspPerfAccum));
+#endif
+}
 
 // streamed models get what's left after audio
 static int pspHeapTotalKB;
@@ -362,6 +541,12 @@ pspStreamingBudget(void)
 	if(budget < 12*1024*1024)
 		budget = 12*1024*1024;
 #endif
+#ifndef N3DS
+	// Cap streaming at 20 MB on PSP-2000 so >= 18-20 MB of contiguous heap stays free
+	// for librw, swizzled mipmaps, and aerial island-crossing bursts without fragmentation.
+	if(budget > 20*1024*1024)
+		budget = 20*1024*1024;
+#endif
 	return budget;
 }
 
@@ -380,7 +565,7 @@ static const char *tuneHelp =
 	"# shadows: 0 off, 1 player and cars, 2 all\n"
 	"# particles: 0 reduced, 1 full\n"
 	"# detail_water: 0 simple water, 1 wavy water near the camera\n"
-	"# show_fps: 1 writes fps and timings to the log (while testing)\n"
+	"# show_fps: 1 shows on-screen FPS/ms HUD (toggle live with L+R+SELECT) and logs timings\n"
 	"# car_reflections: 1 shiny environment reflections on cars, 0 off\n"
 	"# ground_fix: 0 (best). The holes in the ground are fixed by clipping on the CPU;\n"
 	"#   a size in metres also splits big ground polygons (costs memory, not needed)\n"
@@ -401,7 +586,12 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = VCS-like (bright, warm days,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n";
+	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n"
+	"# dynamic_lod: 0 = fixed distances (default); 1 = gentle dynamic FG LOD [0.85, 1.0] above 35 ms\n"
+	"# fg_draw_dist: max draw distance in metres for detailed foreground buildings before LOD_* handoff (default 135)\n"
+	"# lod_draw_dist: max draw distance in metres for distant streamed LOD_* silhouettes (default 460)\n"
+	"# ps2_fog_blend: percentage (0 - 100) of warm PostFx1 tint folded into horizon fog (default 25)\n"
+	"# dynamic_fog: 1 = performance-adaptive horizon & GU_FOG protecting 25 FPS floor (default), 0 = fixed\n";
 
 unsigned int
 pspTimeUs(void)
@@ -469,6 +659,11 @@ pspLoadTune(void)
 			else if(strcmp(key, "fps_counter") == 0){ found--; }	// (gone: the counter was removed)
 			else if(strcmp(key, "colour_filter") == 0) pspTune.colourFilter = Clamp((int)val, 0, 3);
 			else if(strcmp(key, "motion_blur") == 0) pspTune.motionBlur = Clamp((int)val, 0, 2);
+			else if(strcmp(key, "dynamic_lod") == 0) pspTune.dynamicLod = (int)val != 0 ? 1 : 0;
+			else if(strcmp(key, "fg_draw_dist") == 0) pspTune.fgDrawDist = Clamp(val, 40.0f, 400.0f);
+			else if(strcmp(key, "lod_draw_dist") == 0) pspTune.lodDrawDist = Clamp(val, 150.0f, 1200.0f);
+			else if(strcmp(key, "ps2_fog_blend") == 0) pspTune.ps2FogBlend = Clamp((int)val, 0, 100);
+			else if(strcmp(key, "dynamic_fog") == 0) pspTune.dynamicFog = (int)val != 0 ? 1 : 0;
 			else found--;
 		}
 		fclose(f);
@@ -505,6 +700,81 @@ pspLoadTune(void)
 	// keeps the far distance at 400 m or more and never thins out people and cars
 	if(f && version < 8)
 		pspTune.minDrawDistance = Max(pspTune.minDrawDistance, pspTuneDefaults.minDrawDistance);
+	// version 9: extended far clip (1050 m / min 750 m) so distant island
+	// and skyline LOD silhouettes appear across the bay
+	if(f && version < 9){
+		pspTune.drawDistance = Max(pspTune.drawDistance, pspTuneDefaults.drawDistance);
+		pspTune.minDrawDistance = Max(pspTune.minDrawDistance, pspTuneDefaults.minDrawDistance);
+	}
+	// version 10: enable on-screen FPS/frame-time HUD by default for testing
+	if(f && version < 10)
+		pspTune.showFps = pspTuneDefaults.showFps;
+	// version 12: Step 5E tight VCS horizon cut
+	if(f && version < 12){
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+		pspTune.ps2FogBlend = pspTuneDefaults.ps2FogBlend;
+	}
+	// version 13: Step 5F restore clean VCS visuals (fg 135 m, lod 460 m, dynamic_lod=0, 25% PostFx1 fog)
+	if(f && version < 13){
+		pspTune.dynamicLod = pspTuneDefaults.dynamicLod;
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+		pspTune.ps2FogBlend = pspTuneDefaults.ps2FogBlend;
+	}
+	// version 14: Phase 3 enable PS2/VCS colour filter & vehicle reflections by default
+	if(f && version < 14){
+		pspTune.carReflections = pspTuneDefaults.carReflections;
+		pspTune.colourFilter = pspTuneDefaults.colourFilter;
+	}
+	// version 15: disable carReflections by default to keep vehicles on bakePool replay
+	if(f && version < 15){
+		pspTune.carReflections = pspTuneDefaults.carReflections;
+	}
+	// version 16: Aesthetic Horizon build (165 m far clip, 88 m FG, 160 m LOD, 30% VCS fog blend)
+	if(f && version < 16){
+		pspTune.drawDistance = pspTuneDefaults.drawDistance;
+		pspTune.minDrawDistance = pspTuneDefaults.minDrawDistance;
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+		pspTune.ps2FogBlend = pspTuneDefaults.ps2FogBlend;
+		pspTune.pedDensity = pspTuneDefaults.pedDensity;
+		pspTune.carDensity = pspTuneDefaults.carDensity;
+	}
+	// version 17: Decoupled 320 m LOD skyline + 105 m detailed FG + dark night horizon fog
+	if(f && version < 17){
+		pspTune.drawDistance = pspTuneDefaults.drawDistance;
+		pspTune.minDrawDistance = pspTuneDefaults.minDrawDistance;
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+		pspTune.ps2FogBlend = pspTuneDefaults.ps2FogBlend;
+	}
+	// version 18: Pure neutral colourFilter=0 calibrated for real PSP-2000 LCD
+	if(f && version < 18){
+		pspTune.colourFilter = pspTuneDefaults.colourFilter;
+	}
+	// version 19: Dynamic Performance-Adaptive Fog & Horizon Controller (On by default)
+	if(f && version < 19){
+		pspTune.dynamicFog = pspTuneDefaults.dynamicFog;
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+		pspTune.minDrawDistance = pspTuneDefaults.minDrawDistance;
+	}
+	// version 20: Cross-bay dynamic horizon ceiling (150 m FG / 580 m LOD, 650 m altitude bonus)
+	if(f && version < 20){
+		pspTune.drawDistance = pspTuneDefaults.drawDistance;
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+		pspTune.lodDrawDist = pspTuneDefaults.lodDrawDist;
+	}
+	// version 21: Lively Vice City traffic & ped density coupled to Dynamic Fog
+	if(f && version < 21){
+		pspTune.pedDensity = pspTuneDefaults.pedDensity;
+		pspTune.carDensity = pspTuneDefaults.carDensity;
+	}
+	// version 22: Aggressive heavy-load floor (95-160 m FG / 320-580 m LOD, 0.42x density floor)
+	if(f && version < 22){
+		pspTune.fgDrawDist = pspTuneDefaults.fgDrawDist;
+	}
 #endif
 #ifdef N3DS
 	// 3DS version 9: the PSP build's graphics (it had short distances, few
@@ -536,10 +806,15 @@ pspLoadTune(void)
 		pspTune.carDensity = Min(pspTune.carDensity, pspTuneDefaults.carDensity);
 	}
 #undef SETTINGS_VERSION
-#define SETTINGS_VERSION 11
+#define SETTINGS_VERSION 12
 #else
-#define SETTINGS_VERSION 8
+#define SETTINGS_VERSION 23
 #endif
+	pspHudFpsVisible = pspTune.showFps != 0 ? 1 : 0;
+	pspFpsCounterMenu = pspHudFpsVisible ? 1 : 0;
+	pspFpsLimitMenu = (pspTune.fpsTarget == 20) ? 1 : 0;
+	pspDynamicFogMenu = pspTune.dynamicFog ? 1 : 0;
+	pspFogPresetMenu = pspTune.dynamicFog ? 3 : 2;
 	bool limited = false;
 #ifdef PSP_LITE
 	// The PSP-1000 has 14 MB for the game: a settings file from the PSP-2000/3000
@@ -563,21 +838,24 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 24 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
 		f = fopen(SETTINGS_FILE, "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\n"
+				"dynamic_lod=%d\nfg_draw_dist=%d\nlod_draw_dist=%d\nps2_fog_blend=%d\ndynamic_fog=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur,
+				pspTune.dynamicLod, (int)pspTune.fgDrawDist, (int)pspTune.lodDrawDist, pspTune.ps2FogBlend,
+				pspTune.dynamicFog, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
@@ -613,8 +891,15 @@ pspLoadTune(void)
 	if(pspTune.minDrawDistance > pspTune.drawDistance)
 		pspTune.minDrawDistance = pspTune.drawDistance;
 	// start half way, auto quality takes it from there
-	pspDynDrawDistance = pspTune.autoQuality ? (pspTune.drawDistance + pspTune.minDrawDistance)*0.5f : pspTune.drawDistance;
+	pspDynDrawDistance = pspTune.dynamicFog ? (pspTune.lodDrawDist + 10.0f) :
+		(pspTune.autoQuality ? (pspTune.drawDistance + pspTune.minDrawDistance)*0.5f : pspTune.drawDistance);
 	pspDynLodScale = pspTune.lodScale;
+	pspDynHorizonT = 1.0f;
+	pspActiveFgDist = pspTune.fgDrawDist;
+	pspActiveLodDist = pspTune.lodDrawDist;
+	pspActiveVehDist = 105.0f;
+	pspActivePedDist = 78.0f;
+	pspDynFgLodScale = 1.0f;
 }
 
 // Stack watermark: how much of the main thread stack was ever used
@@ -800,16 +1085,58 @@ memFailed(size_t size, int attempt)
 		return true;
 #endif
 	memFailures++;
+#ifndef N3DS
+	{
+		// Log failed allocation size once per power-of-2 bucket to ms0:/psp_crash.log
+		static uint32 loggedBuckets = 0;
+		uint32 bkt = 0;
+		size_t sz = size;
+		while(sz > 1024u && bkt < 20u){ sz >>= 1; bkt++; }
+		if((loggedBuckets & (1u << bkt)) == 0){
+			loggedBuckets |= (1u << bkt);
+			char lb[160];
+			int ll = snprintf(lb, sizeof(lb), "ALLOC_FAIL: %u bytes, lastLap %d, stream %u/%u KB\n",
+				(unsigned)size, pspLastLap,
+				(unsigned)(CStreaming::ms_memoryUsed/1024),
+				(unsigned)(CStreaming::ms_memoryAvailable/1024));
+			if(ll > 0){
+				SceUID fd = sceIoOpen("ms0:/psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+				if(fd >= 0){
+					sceIoWrite(fd, lb, ll);
+					sceIoClose(fd);
+				}
+			}
+		}
+	}
+#endif
 	// Free memory counts every little gap, so "6 MB free" can still fail a
 	// 120 KB block (the yacht cutscene in The Party crashed that way). Unload
 	// unused models, a batch at a time, and try again: on the main thread
 	// only, the streaming lists belong to it.
 	static bool inRelease;
 	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && batches < 12){
+#ifndef N3DS
+		const bool midFrame = rw::psp::isFrameOpen() != 0;
+		const int maxUnload = midFrame ? 2 : 24;
+		if(midFrame && (batches >= 2 || rw::psp::geFreeListNearFull())){
+			batches = 0;
+			goto skip_release;
+		}
+#else
+		const bool midFrame = false;
+		const int maxUnload = 24;
+#endif
 		inRelease = true;
 		int n = 0;
-		while(n < 24 && CStreaming::RemoveLeastUsedModel(0))
+		while(n < maxUnload){
+#ifndef N3DS
+			if(midFrame && rw::psp::geFreeListNearFull())
+				break;
+#endif
+			if(!CStreaming::RemoveLeastUsedModel(0))
+				break;
 			n++;
+		}
 		inRelease = false;
 		if(n > 0){
 			batches++;
@@ -819,6 +1146,9 @@ memFailed(size_t size, int attempt)
 			return true;
 		}
 	}
+#ifndef N3DS
+skip_release:
+#endif
 	batches = 0;
 	if(emergencyReserve){
 		free(emergencyReserve);
@@ -831,9 +1161,19 @@ memFailed(size_t size, int attempt)
 }
 
 volatile int pspAllocDepth;	// > 0: some thread is inside the allocator (freeze watchdog)
+static volatile uint32 pspHeapAllocOps;
+static volatile uint32 pspHeapAllocBytes;
+static inline void
+pspTrackAlloc(size_t size)
+{
+	pspHeapAllocOps++;
+	pspHeapAllocBytes += (uint32)size;
+}
+
 extern "C" void*
 __wrap_malloc(size_t size)
 {
+	pspTrackAlloc(size);
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
@@ -845,8 +1185,10 @@ __wrap_malloc(size_t size)
 extern "C" void*
 __wrap_calloc(size_t n, size_t size)
 {
+	size_t total = n * size;
+	pspTrackAlloc(total);
 	void *p = __real_calloc(n, size);
-	for(int k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
+	for(int k = 0; p == nil && total && k < 16 && memFailed(total, k); k++)
 		p = __real_calloc(n, size);
 	return p;
 }
@@ -854,6 +1196,7 @@ __wrap_calloc(size_t n, size_t size)
 extern "C" void*
 __wrap_realloc(void *ptr, size_t size)
 {
+	pspTrackAlloc(size);
 	void *p = __real_realloc(ptr, size);
 	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_realloc(ptr, size);
@@ -863,6 +1206,7 @@ __wrap_realloc(void *ptr, size_t size)
 extern "C" void*
 __wrap_memalign(size_t align, size_t size)
 {
+	pspTrackAlloc(size);
 	void *p = __real_memalign(align, size);
 	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_memalign(align, size);
@@ -930,12 +1274,25 @@ watchdogMain(SceSize, void*)
 		// (nothing here may wait for a lock the main thread could hold:
 		// no malloc/mallinfo, no log lock for more than a moment)
 		pspLogTryFlush();
-		char b[300];
+		char b[320];
 		snprintf(b, sizeof(b), "FREEZE: no frame for %u s (game state %d), last part %d, main thread status %x wait type %x id %x, "
-			"waiting for the GE %u ms, inside the allocator %d, models requested %d, allocation failures %d\n",
+			"waiting for the GE %u ms, inside the allocator %d, models requested %d, allocation failures %d, stream %u/%u KB\n",
 			(unsigned)(stuck/1000000), (int)gGameState, pspLastLap, ti.status, ti.waitType, (unsigned)ti.waitId,
-			ge ? (unsigned)((now - ge)/1000) : 0, (int)pspAllocDepth, (int)CStreaming::ms_numModelsRequested, (int)memFailures);
+			ge ? (unsigned)((now - ge)/1000) : 0, (int)pspAllocDepth, (int)CStreaming::ms_numModelsRequested, (int)memFailures,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024));
 		pspLogWriteNow(b);
+		{
+			SceUID cfd = sceIoOpen("ms0:/psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+			if(cfd >= 0){
+				sceIoWrite(cfd, b, strlen(b));
+				sceIoClose(cfd);
+			}
+			SceUID cfd2 = sceIoOpen("psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+			if(cfd2 >= 0){
+				sceIoWrite(cfd2, b, strlen(b));
+				sceIoClose(cfd2);
+			}
+		}
 		if(ge && now - ge > 4000000){
 			pspLogWriteNow("FREEZE: the GE hangs, cancelling its display list\n");
 			rw::psp::geRecover();
@@ -999,11 +1356,11 @@ pspCrashPark(void)
 static void
 startCrashCatcher(void)
 {
-	char cwd[160], path[200], crash[200];
+	char cwd[160], path[200];
 	if(getcwd(cwd, sizeof(cwd)) == nil)
 		return;
 	snprintf(path, sizeof(path), "%s/revccrash.prx", cwd);
-	snprintf(crash, sizeof(crash), "%s/reVC_crash.txt", cwd);
+	const char *crash = "ms0:/psp_crash.log";
 	{
 		// (written every time: an older version of it may be there)
 		SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
@@ -1023,6 +1380,8 @@ startCrashCatcher(void)
 		memcpy(args + len, &park, 4);
 		r = sceKernelStartModule(mod, len + 4, args, &status, nil);
 	}
+	pspCrashModRes = r;
+	pspCrashStatus = status;
 	char b[256];
 	snprintf(b, sizeof(b), "crash catcher: %s (module %x, handler %x)\n", r >= 0 && status >= 0 ? "on" : "not working on this PSP", (unsigned)r, (unsigned)status);
 	pspLog(b);
@@ -1291,15 +1650,16 @@ memoryMaintenance(void)
 		}
 	}
 #endif
-	static int frame;
 	static int lastFailures;
 	static int calmFrames;
 	static int fullBudget;
+	static uint32 lastAllocOps;
+	(void)lastAllocOps;
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
 	if(memFailures != lastFailures){
-		// we ran dry: stream less for a while
+		// An allocation failed: lower streaming ceiling and reclaim via O(1) failure counter.
 		lastFailures = memFailures;
 		calmFrames = 0;
 		if(CStreaming::ms_memoryAvailable > 12*1024*1024)
@@ -1309,25 +1669,13 @@ memoryMaintenance(void)
 		pspLog(b);
 		pspEnsureFreeMemory(MIN_FREE_KB + RESERVE_SIZE/1024);
 	}else{
-		if((++frame % 10) == 0)
-			pspEnsureFreeMemory(MIN_FREE_KB);
-		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
-			// the free memory got cut up into small gaps: unload a few
-			// unused models so they join up again (big loads need 512 KB+)
-			int largest = pspLargestFreeKB(1024);
-			if(largest < 768){
-				int n = 0;
-				while(n < 32 && largest < 1024 && CStreaming::RemoveLeastUsedModel(0)){
-					n++;
-					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
-				}
-				static int logged;
-				if(logged++ < 40){
-					char b[128];
-					snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models, largest block now %d KB\n", n, pspLargestFreeKB(1024));
-					pspLog(b);
-				}
-			}
+		lastAllocOps = pspHeapAllocOps;
+		// Keep streaming within budget in O(1) without periodic mallinfo() or malloc probe walks.
+		if(CStreaming::ms_memoryUsed > (size_t)CStreaming::ms_memoryAvailable){
+			int n = 0;
+			while(n < 32 && CStreaming::ms_memoryUsed > (size_t)CStreaming::ms_memoryAvailable &&
+			      CStreaming::RemoveLeastUsedModel(0))
+				n++;
 		}
 		// 90 s without trouble: give 1 MB back, up to the normal budget
 		if(++calmFrames >= 2700 && CStreaming::ms_memoryAvailable < fullBudget){
@@ -1411,6 +1759,8 @@ autoQuality(uint32 now)
 		settle = 30;
 		return;
 	}
+	if(pspDynamicFogMenu)
+		return;
 	if(aqFrames < 30)
 		return;
 	float scale = pspTune.fpsTarget == 20 ? 33.333f/50.0f : 1.0f;	// thresholds below are for 30 fps
@@ -1589,18 +1939,20 @@ pspTestShots(void)
 	if(keyShotPending){
 		keyShotPending = 0;
 		rw::Image *img = rw::psp::grabFrameBuffer();
-		char name[32];
-		sprintf(name, "keyshot%d.ppm", keyShotNum++);
-		FILE *f = fopen(name, "wb");
-		if(f){
-			fprintf(f, "P6\n%d %d\n255\n", img->width, img->height);
-			for(int y = 0; y < img->height; y++)
-				for(int x = 0; x < img->width; x++)
-					fwrite(img->pixels + y*img->stride + x*4, 1, 3, f);
-			fclose(f);
+		if(img != nil){
+			char name[32];
+			sprintf(name, "keyshot%d.ppm", keyShotNum++);
+			FILE *f = fopen(name, "wb");
+			if(f){
+				fprintf(f, "P6\n%d %d\n255\n", img->width, img->height);
+				for(int y = 0; y < img->height; y++)
+					for(int x = 0; x < img->width; x++)
+						fwrite(img->pixels + y*img->stride + x*4, 1, 3, f);
+				fclose(f);
+			}
+			img->destroy();
+			debug("KEYSHOT %s frame %d\n", name, keyFrame);
 		}
-		img->destroy();
-		debug("KEYSHOT %s frame %d\n", name, keyFrame);
 	}
 	// testing aid: autostart.txt "cutshots N" saves frames N..N+5 of the
 	// first cutscene as shotK.ppm (flicker hunting)
@@ -1621,6 +1973,8 @@ pspTestShots(void)
 		cutFrames++;
 		if(cutFrames >= shotStart && cutFrames < shotStart + 12){
 			rw::Image *img = rw::psp::grabFrameBuffer();
+			if(img == nil)
+				return;
 			char name[32];
 			sprintf(name, "shot%d.ppm", cutFrames - shotStart);
 			FILE *f = fopen(name, "wb");
@@ -1664,7 +2018,7 @@ pspMotionBlurFrame(void)
 	float target = 0.0f;
 	CVehicle *veh = FindPlayerVehicle();
 	if(pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
-	   !FrontEndMenuManager.m_bMenuActive){
+	   !FrontEndMenuManager.m_bMenuActive && pspEmaFrameMs <= 32.0f){
 		// 1 unit per frame is about 180 km/h: from ~70 km/h to full at ~200 km/h
 		float speed = veh->GetMoveSpeed().Magnitude();
 		float t = (speed - 0.4f) / 0.7f;
@@ -1731,7 +2085,6 @@ psCameraShowRaster(RwCamera *camera)
 	static int frames;
 	static uint32 lastTime;
 	uint32 now = sceKernelGetSystemTimeLow();
-	memoryMaintenance();
 	autoQuality(now);
 	{
 		// on-screen counter: frames shown in the last half second
@@ -1755,7 +2108,7 @@ psCameraShowRaster(RwCamera *camera)
 		n3dsLogWriterStart();
 	}
 #else
-	if((frames % 15) == 14)
+	if((frames % 15) == 14 && pspLogOn())
 		pspLogFlush();
 #endif
 #ifdef N3DS
@@ -1789,145 +2142,6 @@ psCameraShowRaster(RwCamera *camera)
 		}
 	}
 #endif
-	if((++frames % 60) == 0 && pspTune.showFps){
-		// no floating point printing here: newlib formats floats with
-		// software doubles, which cost several % of the CPU
-		psPrintMemory("frame");
-		{
-			uint8 *csp;
-#ifdef N3DS
-			asm volatile("mov %0, sp" : "=r"(csp));
-#else
-			asm volatile("move %0, $sp" : "=r"(csp));
-#endif
-			debug("STACK main thread peak %d KB of 512 KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - csp)/1024));
-		}
-		uint32 dt = now - lastTime;
-		if(dt == 0) dt = 1;
-		uint32 frame10 = dt/6000;	// tenths of ms per frame
-		uint32 fps10 = 600000000u/dt;
-		debug("PERF avg frame %u.%u ms (%u.%u fps), draw calls %u\n", frame10/10, frame10%10, fps10/10, fps10%10, (unsigned)rw::psp::drawCalls);
-		{
-			pspBusyAvgUs = busySum/60;
-			pspBusyMaxUs = busyMax;
-#ifndef N3DS
-			uint32 gw = rw::psp::geWaitUs/60;
-			rw::psp::geWaitUs = 0;
-			geWaitPrev = 0;
-			{
-				// best of two short runs (an interrupt can land in one)
-				uint32 a = loopMHz(40000), c = loopMHz(40000);
-				pspCpuMHz = a > c ? a : c;
-				// slow: ask for the full clock again (something may have lowered it), every 10 s at most
-				static int sinceSet = 100;
-				if(pspCpuMHz < 260 && ++sinceSet >= 5){
-					sinceSet = 0;
-					pspCpuMHz = setFullClock("slow, again");
-				}
-			}
-			debug("PERF work avg %u.%u ms max %u.%u ms, %u frames over 33 ms, GE wait avg %u.%u ms, longest gap %u.%u ms (%u hitches), verts %u, conversions put off %u, cpu %u MHz, blur %d\n",
-				pspBusyAvgUs/1000, pspBusyAvgUs/100%10, busyMax/1000, busyMax/100%10, busyOver, gw/1000, gw/100%10,
-				gapMax/1000, gapMax/100%10, gapOver, (unsigned)rw::psp::lastFrameVerts, (unsigned)rw::psp::instanceDeferred, (unsigned)pspCpuMHz, pspBlurShown);
-			rw::psp::instanceDeferred = 0;
-#endif
-			busySum = busyMax = busyOver = gapMax = gapOver = 0;
-		}
-		{
-			// where the player is, to find the place of a crash in the log
-			CPlayerPed *pl = FindPlayerPed();
-			if(pl){
-				CVector p = pl->GetPosition();
-				CVehicle *v = FindPlayerVehicle();
-				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
-					v ? v->GetModelIndex() : -1, CCutsceneMgr::IsRunning() ? 1 : 0,
-					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numPedsLoaded,
-					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity));
-				// the traffic's car models: how many are loaded, how many kinds drive around
-				int kinds = 0, seen[16];
-				int n = CPools::GetVehiclePool()->GetSize();
-				for(int i = 0; i < n && kinds < 16; i++){
-					CVehicle *c = CPools::GetVehiclePool()->GetSlot(i);
-					if(c == nil || c == v) continue;
-					int m = c->GetModelIndex(), k;
-					for(k = 0; k < kinds && seen[k] != m; k++);
-					if(k == kinds) seen[kinds++] = m;
-				}
-				debug("TRAFFIC car models loaded %d, kinds of car around %d\n", (int)CStreaming::ms_numVehiclesLoaded, kinds);
-			}
-		}
-		// (pspCheckParticleTextures: debugging, it summed every particle texture each frame)
-		{
-			namespace rp = rw::psp;
-			static uint32 lastT4 = ~0u;
-			if(rp::t4Expanded != lastT4){
-				lastT4 = rp::t4Expanded;
-				debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
-			}
-		}
-		{
-			// screen held black outside a cutscene: log what the mission script is waiting for
-			extern int pspScriptTrace;
-			static int fadedSecs;
-			if(!CCutsceneMgr::IsRunning() && !FrontEndMenuManager.m_bMenuActive &&
-			   TheCamera.GetScreenFadeStatus() == FADE_2){
-				if(++fadedSecs >= 2 && fadedSecs < 20){
-					pspScriptTrace = 24;
-					char rq[300]; char *q = rq; int n = 0;
-					for(CStreamingInfo *si = CStreaming::ms_startRequestedList.m_next;
-					    si && si != &CStreaming::ms_endRequestedList && n < 24; si = si->m_next, n++)
-						q += sprintf(q, " %d:%d", (int)(si - CStreaming::ms_aInfoForModel), si->m_loadState);
-					*q = 0;
-					debug("FADED %d s: %d models requested:%s\n", fadedSecs*2, (int)CStreaming::ms_numModelsRequested, rq);
-				}
-				// (counted per 60 frames, ~2 s) a black screen for half a minute is never on purpose
-				if(fadedSecs == 15){
-					debug("FADED: screen black for too long, fading back in\n");
-					TheCamera.Fade(1.0f, FADE_IN);
-				}
-			}else
-				fadedSecs = 0;
-		}
-		lastTime = now;
-		char line[400];
-		char *lp;
-#define MS(label, n) do { uint32 t_ = pspProf[n]/6000; lp += sprintf(lp, label " %u.%u", t_/10, t_%10); } while(0)
-		lp = line;
-		MS("PROF ms/frame: process", 0); MS(" renderlist", 1); MS(" horizon", 7); MS(" scene", 2);
-		MS(" effects", 3); MS(" 2d", 4); MS(" menus/fade", 5); MS(" endframe(GE wait)", 6);
-		debug("%s\n", line);
-		lp = line;
-		MS("PROF scene: roads", 8); MS(" world", 9); MS(" water", 10); MS(" fading/boats", 11);
-		MS(" | effects: shadows", 12); MS(" coronas", 13); MS(" particles", 14); MS(" other", 15);
-		debug("%s\n", line);
-		int nMoving = 0;
-		for(CPtrNode *node = CWorld::GetMovingEntityList().first; node; node = node->next)
-			nMoving++;
-		lp = line;
-		MS("PROF process: streaming", 16); MS(" scripts", 17); MS(" population", 18); MS(" misc", 21);
-		MS(" world", 19); MS(" (control", 22); MS(" collision", 23);
-		lp += sprintf(lp, ", %d moving, %d peds %d vehicles)", nMoving,
-			CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0,
-			CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0);
-		MS(" camera/rest", 20);
-		debug("%s\n", line);
-		lp = line;
-		MS("PROF 2d: colour filter", 24); MS(" hud", 25); MS(" (radar", 26); MS(") messages", 27); MS(" fonts", 28);
-		{
-			extern int pspAlphaInserts, pspVisibleEntities;
-			lp += sprintf(lp, " | entities visible %d, sorted alpha %d, draw distance %d, detail %d%%, density %d%%",
-				pspVisibleEntities, pspAlphaInserts/60, (int)pspDynDrawDistance, (int)(pspDynDetail*100.0f + 0.5f),
-				(int)(pspDynDensity*100.0f + 0.5f));
-			lp += sprintf(lp, ", hud copy %u KB", (unsigned)(rw::psp::overlayBytes/1024));
-			pspAlphaInserts = 0;
-		}
-		debug("%s\n", line);
-#undef MS
-		extern int gColPlaneRecalcs, gColPlaneTris;
-		debug("PROF collision cache: %d models / %d triangles recalculated per 60 frames\n", gColPlaneRecalcs, gColPlaneTris);
-		gColPlaneRecalcs = gColPlaneTris = 0;
-		memset(pspProf, 0, sizeof(pspProf));
-		memset(profPrev, 0, sizeof(profPrev));
-	}
 #ifdef LEGACY_MENU_OPTIONS
 	if(FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
 #else
@@ -1936,6 +2150,23 @@ psCameraShowRaster(RwCamera *camera)
 		RwCameraShowRaster(camera, nil, rwRASTERFLIPWAITVSYNC);
 	else
 		RwCameraShowRaster(camera, nil, rwRASTERFLIPDONTWAIT);
+	// High-precision full-frame timing via 64-bit microsecond clock (includes vblank wait & swap)
+	{
+		static SceInt64 lastFrameWide;
+		SceInt64 nowWide = sceKernelGetSystemTimeWide();
+		if(lastFrameWide != 0){
+			SceInt64 dtUs = nowWide - lastFrameWide;
+			if(dtUs > 0 && dtUs < 1000000){
+				float frameMs = (float)dtUs * 0.001f;
+				if(pspHudFrameMs <= 0.0f)
+					pspHudFrameMs = frameMs;
+				else
+					pspHudFrameMs += (frameMs - pspHudFrameMs) * 0.1f;
+				pspHudFps = pspHudFrameMs > 0.1f ? (1000.0f / pspHudFrameMs) : 0.0f;
+			}
+		}
+		lastFrameWide = nowWide;
+	}
 	pspTestShots();	// after the frame's display list is closed
 	extern void pspTourShot(void);
 	pspTourShot();
@@ -1949,9 +2180,109 @@ psCameraShowRaster(RwCamera *camera)
 			busySum += busy;
 			if(busy > busyMax) busyMax = busy;
 			autoQualityFrame(busy);
+			// Pre-vsync CPU Work-Time Controller (L + V + R prior to GE sync & vblank):
+			// Hysteresis-stabilized dynamic horizon protecting the 25 FPS floor in dense
+			// downtown zones while expanding smoothly to 315 m on bridges and open roads.
+			if(busy > 0u && busy < 500000u && gGameState == GS_PLAYING_GAME &&
+			   !FrontEndMenuManager.m_bMenuActive && !CCutsceneMgr::IsRunning()){
+				static float s_emaWorkMs = 30.0f;
+				static float s_dynHorizonT = 1.0f;
+				float busyMs = (float)busy * 0.001f;
+#ifndef N3DS
+				float workMs = rw::psp::lastFrameCpuUs > 0u ? ((float)rw::psp::lastFrameCpuUs * 0.001f) : busyMs;
+#else
+				float workMs = busyMs;
+#endif
+				if(workMs > 1.0f && workMs < 250.0f)
+					s_emaWorkMs += (workMs - s_emaWorkMs) * 0.11f;
+
+				float dtSec = pspHudFrameMs > 1.0f ? (pspHudFrameMs * 0.001f) : (1.0f / 30.0f);
+				if(dtSec < 0.016f) dtSec = 0.016f;
+				if(dtSec > 0.100f) dtSec = 0.100f;
+
+				pspTune.fpsTarget = (pspFpsLimitMenu == 1) ? 20 : 30;
+				pspHudFpsVisible = (pspFpsCounterMenu != 0) ? 1 : 0;
+				int fogMode = Clamp((int)pspFogPresetMenu, 0, 3);
+				bool dynFogOn = (fogMode == 3);
+				pspDynamicFogMenu = dynFogOn ? 1 : 0;
+				pspTune.dynamicFog = dynFogOn ? 1 : 0;
+				if(dynFogOn){
+					// Faster downward attack above 35.0 ms (1.25/s -> ~0.8 s sweep) to
+					// crush heavy palm/intersection spikes, with smooth damped recovery
+					// (0.45/s -> ~2.2 s) and hysteresis band [34.0, 35.0] ms.
+					// Scale threshold proportionally when locked to 20 FPS (50 ms frame budget).
+					float workScaled = pspTune.fpsTarget == 20 ? (s_emaWorkMs * (33.333f / 50.0f)) : s_emaWorkMs;
+					float targetT = s_dynHorizonT;
+					if(workScaled <= 34.0f){
+						targetT = 1.0f;
+					}else if(workScaled > 35.0f){
+						targetT = Clamp((42.5f - workScaled) * (1.0f / 7.5f), 0.0f, 1.0f);
+					}
+					float diffT = targetT - s_dynHorizonT;
+					if(diffT <= -0.04f || (targetT == 0.0f && diffT < 0.0f)){
+						s_dynHorizonT -= 1.25f * dtSec;
+						if(s_dynHorizonT < targetT) s_dynHorizonT = targetT;
+					}else if(diffT >= 0.04f || (targetT == 1.0f && diffT > 0.0f)){
+						s_dynHorizonT += 0.45f * dtSec;
+						if(s_dynHorizonT > targetT) s_dynHorizonT = targetT;
+					}
+					s_dynHorizonT = Clamp(s_dynHorizonT, 0.0f, 1.0f);
+				}else{
+					s_dynHorizonT = (fogMode == 0) ? 0.35f : (fogMode == 1 ? 0.65f : 1.0f);
+				}
+
+				float fgMax = Max(160.0f, pspTune.fgDrawDist);
+				float fgMin = 95.0f;
+				float lodMax = Max(580.0f, pspTune.lodDrawDist);
+				float lodMin = 320.0f;
+
+				// Cap aerial LOD/fog expansion to 420 m (175 m max FG) when airborne/high
+				// so Skimmer/helicopter flights keep a panoramic bay view without holding
+				// both islands' full building/LOD sets in 64 MB RAM simultaneously.
+				float camZ = TheCamera.GetPosition().z;
+				CPlayerPed *pAirPed = FindPlayerPed();
+				CVehicle *pAirVeh = (pAirPed != nil && pAirPed->bInVehicle) ? pAirPed->m_pMyVehicle : nil;
+				bool isAirborne = (camZ > 20.0f) || (pAirVeh != nil && (pAirVeh->IsHeli() || pAirVeh->GetModelIndex() == MI_SKIMMER));
+				float activeFg, activeLod, activeVeh, activePed, activeDens, activePropPx;
+				if(dynFogOn){
+					activeFg = fgMin + (fgMax - fgMin) * s_dynHorizonT;
+					activeLod = lodMin + (lodMax - lodMin) * s_dynHorizonT;
+					activeVeh = 52.0f + 53.0f * s_dynHorizonT;
+					activePed = 38.0f + 40.0f * s_dynHorizonT;
+					activeDens = 0.42f + 0.58f * s_dynHorizonT;
+					activePropPx = 4.5f + (1.0f - s_dynHorizonT) * 2.5f;
+				}else{
+					float targetFg = (fogMode == 0) ? 105.0f : (fogMode == 1 ? 130.0f : 155.0f);
+					float targetLod = (fogMode == 0) ? 200.0f : (fogMode == 1 ? 280.0f : 360.0f);
+					float blend = Min(dtSec * 6.0f, 1.0f);
+					activeFg = pspActiveFgDist + (targetFg - pspActiveFgDist) * blend;
+					activeLod = pspActiveLodDist + (targetLod - pspActiveLodDist) * blend;
+					activeVeh = (fogMode == 0) ? 65.0f : (fogMode == 1 ? 85.0f : 100.0f);
+					activePed = (fogMode == 0) ? 48.0f : (fogMode == 1 ? 62.0f : 74.0f);
+					activeDens = (fogMode == 0) ? 0.75f : (fogMode == 1 ? 0.90f : 1.0f);
+					activePropPx = (fogMode == 0) ? 6.0f : (fogMode == 1 ? 5.2f : 4.5f);
+				}
+				if(isAirborne){
+					if(activeFg > 175.0f) activeFg = 175.0f;
+					if(activeLod > 420.0f) activeLod = 420.0f;
+				}
+
+				pspEmaWorkMs = s_emaWorkMs;
+				pspEmaFrameMs = s_emaWorkMs;
+				pspDynHorizonT = s_dynHorizonT;
+				pspActiveFgDist = activeFg;
+				pspActiveLodDist = activeLod;
+				pspActiveVehDist = activeVeh;
+				pspActivePedDist = activePed;
+				pspDynFgLodScale = activeFg / fgMax;
+				pspPropCullPx = activePropPx;
+				pspDynDrawDistance = activeLod + 10.0f;
+				pspDynDensity = activeDens;
+				pspPerfLogTick();
+			}
 			// a frame much slower than usual: which part of it (log only)
 			static uint32 avgBusy = 10000;
-			if(pspTune.showFps && busy > 2*avgBusy + 4000 && busy > 12000 && gGameState == GS_PLAYING_GAME){
+			if(pspLogOn() && busy > 2*avgBusy + 4000 && busy > 12000 && gGameState == GS_PLAYING_GAME){
 				char line[256], *lp = line;
 				uint32 ran = pspMainRunUs() - pspFrameStartRun;
 				uint32 gw = PSP_GEWAIT - geWaitPrev;
@@ -1981,6 +2312,144 @@ psCameraShowRaster(RwCamera *camera)
 		}
 		lastShown = t;
 	}
+	if((++frames % 60) == 0){
+		pspBusyAvgUs = busySum / 60;
+		pspBusyMaxUs = busyMax;
+		if(pspLogOn()){
+			// Run post-showRaster so mallinfo/stack scans/loopMHz never skew R: submission time.
+			psPrintMemory("frame");
+			{
+				uint8 *csp;
+#ifdef N3DS
+				asm volatile("mov %0, sp" : "=r"(csp));
+#else
+				asm volatile("move %0, $sp" : "=r"(csp));
+#endif
+				debug("STACK main thread peak %d KB of 512 KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - csp)/1024));
+			}
+			uint32 dt = now - lastTime;
+			if(dt == 0) dt = 1;
+			uint32 frame10 = dt/6000;	// tenths of ms per frame
+			uint32 fps10 = 600000000u/dt;
+			debug("PERF avg frame %u.%u ms (%u.%u fps), draw calls %u\n", frame10/10, frame10%10, fps10/10, fps10%10, (unsigned)rw::psp::drawCalls);
+#ifndef N3DS
+			uint32 gw = rw::psp::geWaitUs/60;
+			rw::psp::geWaitUs = 0;
+			geWaitPrev = 0;
+			{
+				// best of two short runs (an interrupt can land in one)
+				uint32 a = loopMHz(40000), c = loopMHz(40000);
+				pspCpuMHz = a > c ? a : c;
+				// slow: ask for the full clock again (something may have lowered it), every 10 s at most
+				static int sinceSet = 100;
+				if(pspCpuMHz < 260 && ++sinceSet >= 5){
+					sinceSet = 0;
+					pspCpuMHz = setFullClock("slow, again");
+				}
+			}
+			debug("PERF work avg %u.%u ms max %u.%u ms, %u frames over 33 ms, GE wait avg %u.%u ms, longest gap %u.%u ms (%u hitches), verts %u, conversions put off %u, cpu %u MHz, blur %d\n",
+				pspBusyAvgUs/1000, pspBusyAvgUs/100%10, busyMax/1000, busyMax/100%10, busyOver, gw/1000, gw/100%10,
+				gapMax/1000, gapMax/100%10, gapOver, (unsigned)rw::psp::lastFrameVerts, (unsigned)rw::psp::instanceDeferred, (unsigned)pspCpuMHz, pspBlurShown);
+			rw::psp::instanceDeferred = 0;
+#endif
+			{
+				// where the player is, to find the place of a crash in the log
+				CPlayerPed *pl = FindPlayerPed();
+				if(pl){
+					CVector p = pl->GetPosition();
+					CVehicle *v = FindPlayerVehicle();
+					debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
+						v ? v->GetModelIndex() : -1, CCutsceneMgr::IsRunning() ? 1 : 0,
+						(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numPedsLoaded,
+						(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity));
+					// the traffic's car models: how many are loaded, how many kinds drive around
+					int kinds = 0, seen[16];
+					int n = CPools::GetVehiclePool()->GetSize();
+					for(int i = 0; i < n && kinds < 16; i++){
+						CVehicle *c = CPools::GetVehiclePool()->GetSlot(i);
+						if(c == nil || c == v) continue;
+						int m = c->GetModelIndex(), k;
+						for(k = 0; k < kinds && seen[k] != m; k++);
+						if(k == kinds) seen[kinds++] = m;
+					}
+					debug("TRAFFIC car models loaded %d, kinds of car around %d\n", (int)CStreaming::ms_numVehiclesLoaded, kinds);
+				}
+			}
+			{
+				namespace rp = rw::psp;
+				static uint32 lastT4 = ~0u;
+				if(rp::t4Expanded != lastT4){
+					lastT4 = rp::t4Expanded;
+					debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
+				}
+			}
+			{
+				// screen held black outside a cutscene: log what the mission script is waiting for
+				extern int pspScriptTrace;
+				static int fadedSecs;
+				if(!CCutsceneMgr::IsRunning() && !FrontEndMenuManager.m_bMenuActive &&
+				   TheCamera.GetScreenFadeStatus() == FADE_2){
+					if(++fadedSecs >= 2 && fadedSecs < 20){
+						pspScriptTrace = 24;
+						char rq[300]; char *q = rq; int n = 0;
+						for(CStreamingInfo *si = CStreaming::ms_startRequestedList.m_next;
+						    si && si != &CStreaming::ms_endRequestedList && n < 24; si = si->m_next, n++)
+							q += sprintf(q, " %d:%d", (int)(si - CStreaming::ms_aInfoForModel), si->m_loadState);
+						*q = 0;
+						debug("FADED %d s: %d models requested:%s\n", fadedSecs*2, (int)CStreaming::ms_numModelsRequested, rq);
+					}
+					// (counted per 60 frames, ~2 s) a black screen for half a minute is never on purpose
+					if(fadedSecs == 15){
+						debug("FADED: screen black for too long, fading back in\n");
+						TheCamera.Fade(1.0f, FADE_IN);
+					}
+				}else
+					fadedSecs = 0;
+			}
+			char line[400];
+			char *lp;
+#define MS(label, n) do { uint32 t_ = pspProf[n]/6000; lp += sprintf(lp, label " %u.%u", t_/10, t_%10); } while(0)
+			lp = line;
+			MS("PROF ms/frame: process", 0); MS(" renderlist", 1); MS(" horizon", 7); MS(" scene", 2);
+			MS(" effects", 3); MS(" 2d", 4); MS(" menus/fade", 5); MS(" endframe(GE wait)", 6);
+			debug("%s\n", line);
+			lp = line;
+			MS("PROF scene: roads", 8); MS(" world", 9); MS(" water", 10); MS(" fading/boats", 11);
+			MS(" | effects: shadows", 12); MS(" coronas", 13); MS(" particles", 14); MS(" other", 15);
+			debug("%s\n", line);
+			int nMoving = 0;
+			for(CPtrNode *node = CWorld::GetMovingEntityList().first; node; node = node->next)
+				nMoving++;
+			lp = line;
+			MS("PROF process: streaming", 16); MS(" scripts", 17); MS(" population", 18); MS(" misc", 21);
+			MS(" world", 19); MS(" (control", 22); MS(" collision", 23);
+			lp += sprintf(lp, ", %d moving, %d peds %d vehicles)", nMoving,
+				CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0,
+				CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0);
+			MS(" camera/rest", 20);
+			debug("%s\n", line);
+			lp = line;
+			MS("PROF 2d: colour filter", 24); MS(" hud", 25); MS(" (radar", 26); MS(") messages", 27); MS(" fonts", 28);
+			{
+				extern int pspAlphaInserts, pspVisibleEntities;
+				lp += sprintf(lp, " | entities visible %d, sorted alpha %d, draw distance %d, detail %d%%, density %d%%",
+					pspVisibleEntities, pspAlphaInserts/60, (int)pspDynDrawDistance, (int)(pspDynDetail*100.0f + 0.5f),
+					(int)(pspDynDensity*100.0f + 0.5f));
+				lp += sprintf(lp, ", hud copy %u KB", (unsigned)(rw::psp::overlayBytes/1024));
+				pspAlphaInserts = 0;
+			}
+			debug("%s\n", line);
+#undef MS
+			extern int gColPlaneRecalcs, gColPlaneTris;
+			debug("PROF collision cache: %d models / %d triangles recalculated per 60 frames\n", gColPlaneRecalcs, gColPlaneTris);
+			gColPlaneRecalcs = gColPlaneTris = 0;
+		}
+		lastTime = now;
+		busySum = busyMax = busyOver = gapMax = gapOver = 0;
+		memset(pspProf, 0, sizeof(pspProf));
+		memset(profPrev, 0, sizeof(profPrev));
+	}
+	memoryMaintenance();
 }
 
 RwImage *
@@ -2252,7 +2721,7 @@ void CapturePad(RwInt32 padID)
 		if(cheatTest && !menu && FindPlayerPed()){
 			static int ct;
 			static const struct { int f; uint32 b; } seq[] = {
-				{ 600, PSP_CTRL_LTRIGGER|PSP_CTRL_RTRIGGER|PSP_CTRL_SELECT },
+				{ 600, PSP_CTRL_LTRIGGER|PSP_CTRL_RTRIGGER|PSP_CTRL_START },
 				{ 630, PSP_CTRL_CROSS },		// health + armour
 				{ 640, PSP_CTRL_DOWN }, { 650, PSP_CTRL_CROSS },	// wanted level
 				{ 660, PSP_CTRL_DOWN }, { 690, PSP_CTRL_RIGHT }, { 720, PSP_CTRL_CROSS },	// heavy weapons
@@ -2296,7 +2765,23 @@ void CapturePad(RwInt32 padID)
 					FrontEndMenuManager.m_nCurrScreen, FrontEndMenuManager.m_PrefsShowLegends, CRadar::TargetMarkerId);
 		}
 	}
-	// cheat menu (L + R + Select): while it's open the game gets no input
+	// FPS HUD live toggle (L + R + Select, debounced on full-combo rising edge)
+	{
+		static bool fpsComboHeld = false;
+		const uint32 fpsMask = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
+		bool comboDown = (b & fpsMask) == fpsMask;
+		if(comboDown){
+			if(!fpsComboHeld){
+				pspHudFpsVisible = !pspHudFpsVisible;
+				pspFpsCounterMenu = pspHudFpsVisible ? 1 : 0;
+				fpsComboHeld = true;
+			}
+			b &= ~PSP_CTRL_SELECT;
+		}else{
+			fpsComboHeld = false;
+		}
+	}
+	// cheat menu (L + R + Start): while it's open the game gets no input
 	extern bool pspCheatMenuInput(uint32 buttons);
 	if(pspCheatMenuInput(b)){
 		b = 0;
@@ -2335,55 +2820,78 @@ void CapturePad(RwInt32 padID)
 		if(inVehicle)
 			pspOrbitCam = false;
 		if(inVehicle){
-			// Vice City Stories layout. L only works together with the
-			// stick: L + left / right looks left / right, L + down looks
-			// behind (the game's L2 / R2), and the stick doesn't steer then
+			// GTA: Vice City Stories (VCS) PSP vehicle layout:
+			// Cross=Accelerate, Square=Brake/Reverse, R=Handbrake, Triangle=Exit,
+			// Circle=Secondary fire/horn, L=Vehicle fire/drive-by,
+			// L+D-Pad Left/Right (or L+Stick Left/Right)=Look/drive-by Left/Right,
+			// L+R or D-Pad Down=Look behind, D-Pad Left/Right (no L)=Radio,
+			// D-Pad Up=Horn/Siren + Sub-mission.
 			st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 0;
 			CVehicle *veh = ctrlVeh;
 			bool heli = veh->GetVehicleAppearance() == VEHICLE_APPEARANCE_HELI ||
 			   veh->GetModelIndex() == MI_RCGOBLIN || veh->GetModelIndex() == MI_RCRAIDER;
 			if(heli){
-				// helicopters: L turns left, R turns right (the game turns
-				// them with L2 / R2; R's handbrake does nothing in the air)
-				// Circle fires the gun (Sea Sparrow, Sparrow, Hunter; the game's handbrake)
+				// helicopters: L turns left, R turns right (L2/R2); Circle fires gun
 				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = !!(b & PSP_CTRL_CIRCLE);
 				st.mappedButtons[15] = lHeld;
 				st.mappedButtons[16] = rHeld;
+			}else if(lHeld && rHeld){
+				// L + R: look behind (suppress handbrake while looking behind)
+				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = 0;
+				st.mappedButtons[15] = st.mappedButtons[16] = 1;
 			}else if(lHeld){
-				if(sy > 0.5f){
+				bool lookCombo = false;
+				if((b & PSP_CTRL_LEFT) || sx < -0.5f){
+					st.mappedButtons[15] = 1;	// look / drive-by left
+					if(sx < -0.5f) pspStickOverride = 1;
+					lookCombo = true;
+				}else if((b & PSP_CTRL_RIGHT) || sx > 0.5f){
+					st.mappedButtons[16] = 1;	// look / drive-by right
+					if(sx > 0.5f) pspStickOverride = 1;
+					lookCombo = true;
+				}else if(sy > 0.5f){
 					st.mappedButtons[15] = st.mappedButtons[16] = 1;	// look behind
 					pspStickOverride = 1;
-				}else if(sx < -0.5f){
-					st.mappedButtons[15] = 1;	// look left
-					pspStickOverride = 1;
-				}else if(sx > 0.5f){
-					st.mappedButtons[16] = 1;	// look right
-					pspStickOverride = 1;
+					lookCombo = true;
 				}
+				// L fires vehicle weapon (and fires drive-by when combined with D-Pad Left/Right)
+				if(!lookCombo || (b & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)))
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_B] = 1;
 			}
 			int mi = veh->GetModelIndex();
 			if(mi == MI_RHINO || mi == MI_FIRETRUCK){
 				// tank / fire truck: d-pad left / right turns the turret
-				// (the game's right stick)
 				if(b & PSP_CTRL_LEFT) pspTurretX = -1.0f;
 				if(b & PSP_CTRL_RIGHT) pspTurretX = 1.0f;
-			}else{
-				// d-pad left / right: previous / next radio station
+			}else if(!lHeld){
+				// d-pad left / right (when L is not held): cycle radio station
 				if(arrowsPressed & PSP_CTRL_RIGHT) pspRadioStep = 1;
 				if(arrowsPressed & PSP_CTRL_LEFT) pspRadioStep = -1;
 			}
-			st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = !!(b & PSP_CTRL_DOWN);	// horn / siren
-			st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] = !!(b & PSP_CTRL_UP);	// sub-mission
+			if(b & PSP_CTRL_UP){
+				st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = 1;	// horn / siren
+				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] = 1;	// sub-mission (R3)
+			}
+			if(b & PSP_CTRL_DOWN){
+				st.mappedButtons[15] = st.mappedButtons[16] = 1;	// look behind
+			}
 		}else{
 			// on foot (Vice City Stories layout): Select changes the camera
 			int camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
-			bool aiming = camMode == CCam::MODE_SNIPER || camMode == CCam::MODE_M16_1STPERSON ||
-				camMode == CCam::MODE_ROCKETLAUNCHER || camMode == CCam::MODE_CAMERA ||
-				camMode == CCam::MODE_SNIPER_RUNABOUT || camMode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
+			bool sniperZoom = camMode == CCam::MODE_SNIPER || camMode == CCam::MODE_SNIPER_RUNABOUT ||
+				camMode == CCam::MODE_CAMERA;
+			bool aiming = sniperZoom || camMode == CCam::MODE_M16_1STPERSON ||
+				camMode == CCam::MODE_ROCKETLAUNCHER ||
+				camMode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
 				camMode == CCam::MODE_M16_1STPERSON_RUNABOUT || camMode == CCam::MODE_HELICANNON_1STPERSON;
-			if(aiming){
-				// sniper rifle, rifles, rocket launcher, camera: the arrows move
-				// the aim slowly for a precise shot (Cam.cpp)
+			if(sniperZoom){
+				// VCS sniper/camera: D-Pad Up = zoom in (Square), D-Pad Down = zoom out (Cross)
+				pspAimDpadX = (b & PSP_CTRL_RIGHT) ? 1 : (b & PSP_CTRL_LEFT) ? -1 : 0;
+				pspAimDpadY = 0;
+				if(b & PSP_CTRL_UP) st.mappedButtons[GLFW_GAMEPAD_BUTTON_X] = 1;
+				if(b & PSP_CTRL_DOWN) st.mappedButtons[GLFW_GAMEPAD_BUTTON_A] = 1;
+			}else if(aiming){
+				// rifles, rocket launcher: D-Pad fine aim
 				pspAimDpadX = (b & PSP_CTRL_RIGHT) ? 1 : (b & PSP_CTRL_LEFT) ? -1 : 0;
 				pspAimDpadY = (b & PSP_CTRL_UP) ? 1 : (b & PSP_CTRL_DOWN) ? -1 : 0;
 			}else{
@@ -3164,8 +3672,7 @@ main(int argc, char *argv[])
 	setupCallbacks();
 	startWatchdog();
 #ifndef N3DS
-	if(pspLogOn())	// testing only, like the log
-		startCrashCatcher();
+	startCrashCatcher();
 #endif
 	checkGameFiles();
 #if !defined(N3DS) && !defined(PSP_LITE)
@@ -3442,13 +3949,18 @@ main(int argc, char *argv[])
 				case GS_PLAYING_GAME:
 				{
 					if(RwInitialised){
-						// 30 fps on the vblank grid: a new frame every second
-						// vblank (60 Hz screen), so frames are evenly spaced
+						// 30 fps (2 vblanks) or 20 fps (3 vblanks) on the 60 Hz vblank grid;
+						// keep pause menus snappy at 30 fps.
 						static unsigned int lastVcount;
+						pspTune.fpsTarget = (pspFpsLimitMenu == 1) ? 20 : 30;
+						unsigned int vblStep = (pspTune.fpsTarget == 20 && !FrontEndMenuManager.m_bMenuActive) ? 3u : 2u;
 						unsigned int v = sceDisplayGetVcount();
-						if(v - lastVcount >= (pspTune.fpsTarget == 20 ? 3u : 2u)){
+						if(v - lastVcount >= vblStep){
 							lastVcount = v;
 							pspFrameStartUs = sceKernelGetSystemTimeLow();
+#ifndef N3DS
+							rw::psp::frameTimingBegin(pspFrameStartUs);
+#endif
 							pspFrameStartRun = pspMainRunUs();
 							RsEventHandler(rsIDLE, (void *)TRUE);
 						}else

@@ -8,9 +8,11 @@
 #include "ZoneCull.h"
 #include "CutsceneMgr.h"
 #include "FileMgr.h"
+#include "Game.h"
 #include "Timecycle.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+namespace rw { namespace psp { extern float32 fogEndOverride; } }
 #endif
 
 uint8 CTimeCycle::m_nAmbientRed[NUMHOURS][NUMWEATHERS];
@@ -494,22 +496,63 @@ CTimeCycle::Update(void)
 	}
 
 #ifdef PSP
-	// shorter draw distance on the PSP, with the fog pulled in to hide the edge
-	if(m_fCurrentFarClip > pspDynDrawDistance){
-		float s = pspDynDrawDistance / m_fCurrentFarClip;
-		m_fCurrentFarClip = pspDynDrawDistance;
-		m_fCurrentFogStart *= s;
+	// Performance-Adaptive Hardware GU_FOG Synchronization:
+	// Lock camera far clip and GE hardware fog directly to live pspActiveLodDist
+	// (155 m compact downtown -> 580-650 m cross-bay skyline) so opposite-island
+	// LOD_* / IslandLOD* silhouettes render cleanly and dissolve smoothly into haze.
+	if(CGame::currArea == AREA_MAIN_MAP){
+		float targetFar = pspActiveLodDist + 10.0f;
+		if(m_fCurrentFarClip > targetFar)
+			m_fCurrentFarClip = targetFar;
+		float targetFogEnd = pspActiveLodDist - 8.0f;
+		if(targetFogEnd < 120.0f)
+			targetFogEnd = 120.0f;
+		float targetFogStart = targetFogEnd * 0.45f;
+		if(CWeather::Foggyness > 0.0f){
+			float foggyStart = Clamp(m_fCurrentFogStart, 5.0f, targetFogStart);
+			targetFogStart = targetFogStart * (1.0f - CWeather::Foggyness) + foggyStart * CWeather::Foggyness;
+		}
+		m_fCurrentFogStart = Clamp(targetFogStart, 5.0f, targetFogEnd - 30.0f);
+		rw::psp::fogEndOverride = targetFogEnd;
+	}else{
+		if(m_fCurrentFarClip > pspDynDrawDistance)
+			m_fCurrentFarClip = pspDynDrawDistance;
+		rw::psp::fogEndOverride = 0.0f;
+		float maxFog = m_fCurrentFarClip * 0.65f;
+		if(m_fCurrentFogStart > maxFog)
+			m_fCurrentFogStart = maxFog;
 	}
-	if(m_fCurrentFogStart > m_fCurrentFarClip*0.6f)
-		m_fCurrentFogStart = m_fCurrentFarClip*0.6f;
 #endif
 
 	if(TheCamera.m_BlurType == MOTION_BLUR_NONE || TheCamera.m_BlurType == MOTION_BLUR_LIGHT_SCENE)
 		TheCamera.SetMotionBlur(m_fCurrentBlurRed, m_fCurrentBlurGreen, m_fCurrentBlurBlue, 5, MOTION_BLUR_LIGHT_SCENE);
 
+#ifdef PSP
+	// Sky-synced horizon fog: during bright daytime/sunset, blend lower sky
+	// (SkyBottomRGB) with ps2_fog_blend% of warm PostFx1 (BlurRGB) for lush
+	// VCS atmosphere. At dusk/night (low SkyBottom luminance), scale BlurRGB
+	// blend smoothly to 0 so night fog matches the dark tropical indigo/black
+	// lower sky instead of muddy brown/beige.
+	{
+		int skyLum = (m_nCurrentSkyBottomRed + m_nCurrentSkyBottomGreen + m_nCurrentSkyBottomBlue) / 3;
+		int w = Clamp(pspTune.ps2FogBlend, 0, 100);
+		if(skyLum <= 35)
+			w = 0;
+		else if(skyLum < 90)
+			w = (w * (skyLum - 35)) / 55;
+		int invW = 100 - w;
+		int r = (m_nCurrentSkyBottomRed   * invW + (int)m_fCurrentBlurRed   * w) / 100;
+		int g = (m_nCurrentSkyBottomGreen * invW + (int)m_fCurrentBlurGreen * w) / 100;
+		int b = (m_nCurrentSkyBottomBlue  * invW + (int)m_fCurrentBlurBlue  * w) / 100;
+		m_nCurrentFogColourRed   = Clamp(r, 0, 255);
+		m_nCurrentFogColourGreen = Clamp(g, 0, 255);
+		m_nCurrentFogColourBlue  = Clamp(b, 0, 255);
+	}
+#else
 	m_nCurrentFogColourRed = (m_nCurrentSkyTopRed + 2*m_nCurrentSkyBottomRed) / 3;
 	m_nCurrentFogColourGreen = (m_nCurrentSkyTopGreen + 2*m_nCurrentSkyBottomGreen) / 3;
 	m_nCurrentFogColourBlue = (m_nCurrentSkyTopBlue + 2*m_nCurrentSkyBottomBlue) / 3;
+#endif
 
 	m_fCurrentAmbientRed /= 255.0f;
 	m_fCurrentAmbientGreen /= 255.0f;
@@ -526,6 +569,42 @@ CTimeCycle::Update(void)
 	m_fCurrentDirectionalRed /= 255.0f;
 	m_fCurrentDirectionalGreen /= 255.0f;
 	m_fCurrentDirectionalBlue /= 255.0f;
+
+#ifdef PSP
+	// Neutral PSP-2000 LCD night calibration:
+	// 1. Enforce a clean minimum ambient floor on world & object lighting so dark
+	//    asphalt, grass, sidewalks, and unlit facades stay readable on PSP's LCD.
+	// 2. Gently moderate night directional/object peak so pedestrians & vehicles
+	//    blend naturally with the restored prelit+ambient street lighting.
+	if(CGame::currArea == AREA_MAIN_MAP){
+		int skyLum = (m_nCurrentSkyBottomRed + m_nCurrentSkyBottomGreen + m_nCurrentSkyBottomBlue) / 3;
+		if(skyLum < 90){
+			float nightT = skyLum <= 35 ? 1.0f : (90.0f - (float)skyLum) * (1.0f / 55.0f);
+			float ambScale = 1.0f - 0.25f * nightT;
+			float dirScale = 1.0f - 0.35f * nightT;
+			m_fCurrentAmbientRed_Obj   *= ambScale;
+			m_fCurrentAmbientGreen_Obj *= ambScale;
+			m_fCurrentAmbientBlue_Obj  *= ambScale;
+			m_fCurrentDirectionalRed   *= dirScale;
+			m_fCurrentDirectionalGreen *= dirScale;
+			m_fCurrentDirectionalBlue  *= dirScale;
+		}
+		const float minWorldAmb = 0.24f;
+		if(m_fCurrentAmbientRed      < minWorldAmb) m_fCurrentAmbientRed      = minWorldAmb;
+		if(m_fCurrentAmbientGreen    < minWorldAmb) m_fCurrentAmbientGreen    = minWorldAmb;
+		if(m_fCurrentAmbientBlue     < minWorldAmb) m_fCurrentAmbientBlue     = minWorldAmb;
+		if(m_fCurrentAmbientRed_Bl   < minWorldAmb) m_fCurrentAmbientRed_Bl   = minWorldAmb;
+		if(m_fCurrentAmbientGreen_Bl < minWorldAmb) m_fCurrentAmbientGreen_Bl = minWorldAmb;
+		if(m_fCurrentAmbientBlue_Bl  < minWorldAmb) m_fCurrentAmbientBlue_Bl  = minWorldAmb;
+		const float minObjAmb = 0.22f;
+		if(m_fCurrentAmbientRed_Obj      < minObjAmb) m_fCurrentAmbientRed_Obj      = minObjAmb;
+		if(m_fCurrentAmbientGreen_Obj    < minObjAmb) m_fCurrentAmbientGreen_Obj    = minObjAmb;
+		if(m_fCurrentAmbientBlue_Obj     < minObjAmb) m_fCurrentAmbientBlue_Obj     = minObjAmb;
+		if(m_fCurrentAmbientRed_Obj_Bl   < minObjAmb) m_fCurrentAmbientRed_Obj_Bl   = minObjAmb;
+		if(m_fCurrentAmbientGreen_Obj_Bl < minObjAmb) m_fCurrentAmbientGreen_Obj_Bl = minObjAmb;
+		if(m_fCurrentAmbientBlue_Obj_Bl  < minObjAmb) m_fCurrentAmbientBlue_Obj_Bl  = minObjAmb;
+	}
+#endif
 
 	CShadows::CalcPedShadowValues(sunPos, 
 		&m_fShadowFrontX[m_CurrentStoredValue], &m_fShadowFrontY[m_CurrentStoredValue],

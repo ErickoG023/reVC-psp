@@ -326,6 +326,51 @@ CWorld::ProcessLineOfSightSector(CSector &sector, const CColLine &line, CColPoin
 		return false;
 }
 
+#ifdef PSP
+struct PspSegBounds {
+	CVector p0, d;
+	float invLenSq;
+	float minx, maxx, miny, maxy, minz, maxz;
+
+	void Init(const CColLine &line)
+	{
+		p0 = line.p0;
+		d = line.p1 - line.p0;
+		float lenSq = d.MagnitudeSqr();
+		invLenSq = (lenSq > 1.0e-6f) ? (1.0f / lenSq) : 0.0f;
+		minx = Min(line.p0.x, line.p1.x);
+		maxx = Max(line.p0.x, line.p1.x);
+		miny = Min(line.p0.y, line.p1.y);
+		maxy = Max(line.p0.y, line.p1.y);
+		minz = Min(line.p0.z, line.p1.z);
+		maxz = Max(line.p0.z, line.p1.z);
+	}
+
+	bool OverlapsSphere(const CVector &c, float r, float maxT) const
+	{
+		if(c.x + r < minx || c.x - r > maxx ||
+		   c.y + r < miny || c.y - r > maxy ||
+		   c.z + r < minz || c.z - r > maxz)
+			return false;
+		CVector diff = c - p0;
+		float t = DotProduct(diff, d) * invLenSq;
+		if(t < 0.0f) t = 0.0f;
+		else if(t > maxT) t = maxT;
+		CVector closest(p0.x + d.x * t, p0.y + d.y * t, p0.z + d.z * t);
+		return (c - closest).MagnitudeSqr() <= r * r;
+	}
+};
+
+static inline CVector
+pspEntityColCentre(CEntity *e, const CColModel *cm)
+{
+	const CVector &sc = cm->boundingSphere.center;
+	if(sc.x == 0.0f && sc.y == 0.0f && sc.z == 0.0f)
+		return e->GetPosition();
+	return e->GetMatrix() * sc;
+}
+#endif
+
 bool
 CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColPoint &point, float &dist,
                                      CEntity *&entity, bool ignoreSeeThrough, bool ignoreSomeObjects, bool ignoreShootThrough)
@@ -341,6 +386,11 @@ CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColP
 	CColSphere tyreSpheres[6];
 	CColPoint tyreColPoint;
 	float tyreDist;
+#ifdef PSP
+	PspSegBounds seg;
+	if(list.first)
+		seg.Init(line);
+#endif
 
 	if(bIncludeCarTyres && list.first && ((CEntity*)list.first->item)->IsVehicle()){
 		carTyres = true;
@@ -363,12 +413,27 @@ CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColP
 
 			if(e->IsPed()) {
 				if(e->bUsesCollision || deadPeds && ((CPed *)e)->m_nPedState == PED_DEAD || bikers && ((CPed*)e)->InVehicle() && (((CPed*)e)->m_pMyVehicle->IsBike() || ((CPed*)e)->m_pMyVehicle->IsBoat())) {
+#ifdef PSP
+					// Reject off-ray peds before AnimatePedColModelSkinned() allocates matrices and transforms 6 bones.
+					if(!seg.OverlapsSphere(e->GetPosition(), 2.15f, mindist))
+						continue;
+#endif
 					colmodel = ((CPedModelInfo *)CModelInfo::GetModelInfo(e->GetModelIndex()))->AnimatePedColModelSkinned(e->GetClump());
 				} else
 					colmodel = nil;
 
-			} else if(e->bUsesCollision)
+			} else if(e->bUsesCollision) {
 				colmodel = CModelInfo::GetColModel(e->GetModelIndex());
+#ifdef PSP
+				if(colmodel) {
+					if(!carTyres && colmodel->numSpheres == 0 && colmodel->numBoxes == 0 && colmodel->numTriangles == 0)
+						continue;
+					float r = colmodel->boundingSphere.radius + (carTyres ? 0.6f : 0.25f);
+					if(!seg.OverlapsSphere(pspEntityColCentre(e, colmodel), r, mindist))
+						continue;
+				}
+#endif
+			}
 
 			if(colmodel && CCollision::ProcessLineOfSight(line, e->GetMatrix(), *colmodel, point, mindist,
 			                                              ignoreSeeThrough, ignoreShootThrough))
@@ -462,6 +527,15 @@ CWorld::ProcessVerticalLineSectorList(CPtrList &list, const CColLine &line, CCol
 	CPtrNode *node;
 	CEntity *e;
 	CColModel *colmodel;
+#ifdef PSP
+	const float lx = line.p0.x;
+	const float ly = line.p0.y;
+	const float lz0 = line.p0.z;
+	const float ldz = line.p1.z - lz0;
+	float curEndZ = lz0 + ldz * mindist;
+	float curMinZ = Min(lz0, curEndZ);
+	float curMaxZ = Max(lz0, curEndZ);
+#endif
 
 	for(node = list.first; node; node = node->next) {
 		e = (CEntity *)node->item;
@@ -469,9 +543,25 @@ CWorld::ProcessVerticalLineSectorList(CPtrList &list, const CColLine &line, CCol
 			e->m_scanCode = GetCurrentScanCode();
 
 			colmodel = CModelInfo::GetColModel(e->GetModelIndex());
+#ifdef PSP
+			if(colmodel->numSpheres == 0 && colmodel->numBoxes == 0 && colmodel->numTriangles == 0)
+				continue;
+			const float r = colmodel->boundingSphere.radius + 0.2f;
+			const CVector bc = pspEntityColCentre(e, colmodel);
+			const float dx = lx - bc.x;
+			const float dy = ly - bc.y;
+			if(dx * dx + dy * dy > r * r || bc.z + r < curMinZ || bc.z - r > curMaxZ)
+				continue;
+#endif
 			if(CCollision::ProcessVerticalLine(line, e->GetMatrix(), *colmodel, point, mindist,
-			                                   ignoreSeeThrough, false, poly))
+			                                   ignoreSeeThrough, false, poly)){
 				entity = e;
+#ifdef PSP
+				curEndZ = lz0 + ldz * mindist;
+				curMinZ = Min(lz0, curEndZ);
+				curMaxZ = Max(lz0, curEndZ);
+#endif
+			}
 		}
 	}
 
@@ -660,6 +750,11 @@ CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &line, bo
 	CPtrNode *node;
 	CEntity *e;
 	CColModel *colmodel;
+#ifdef PSP
+	PspSegBounds seg;
+	if(list.first)
+		seg.Init(line);
+#endif
 
 	for(node = list.first; node; node = node->next) {
 		e = (CEntity *)node->item;
@@ -670,6 +765,12 @@ CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &line, bo
 			if(e != pIgnoreEntity && !(ignoreSomeObjects && CameraToIgnoreThisObject(e))) {
 
 				colmodel = CModelInfo::GetColModel(e->GetModelIndex());
+#ifdef PSP
+				if(colmodel == nil || (colmodel->numSpheres == 0 && colmodel->numBoxes == 0 && colmodel->numTriangles == 0))
+					continue;
+				if(!seg.OverlapsSphere(pspEntityColCentre(e, colmodel), colmodel->boundingSphere.radius + 0.25f, 1.0f))
+					continue;
+#endif
 
 				if(CCollision::TestLineOfSight(line, e->GetMatrix(), *colmodel, ignoreSeeThrough, false))
 					return false;
@@ -971,9 +1072,10 @@ CWorld::TestSphereAgainstSectorList(CPtrList &list, CVector spherePos, float rad
 			if(e != entityToIgnore && e->bUsesCollision &&
 			   !(ignoreSomeObjects && CameraToIgnoreThisObject(e))) {
 				CVector diff = spherePos - e->GetBoundCentre();
-				float distance = diff.Magnitude();
+				float sumR = e->GetBoundRadius() + radius;
+				float distSq = diff.MagnitudeSqr();
 
-				if(e->GetBoundRadius() + radius > distance) {
+				if(sumR * sumR > distSq) {
 					CColModel *eCol = CModelInfo::GetColModel(e->GetModelIndex());
 					int collidedSpheres =
 					    CCollision::ProcessColModels(sphereMat, OurColModel, e->GetMatrix(), *eCol,
@@ -981,7 +1083,8 @@ CWorld::TestSphereAgainstSectorList(CPtrList &list, CVector spherePos, float rad
 
 					if(collidedSpheres != 0 ||
 					   (e->IsVehicle() && ((CVehicle *)e)->m_vehType == VEHICLE_TYPE_CAR && e->GetModelIndex() != MI_DODO &&
-					    radius + eCol->boundingBox.max.x > distance)) {
+					    radius + eCol->boundingBox.max.x > 0.0f &&
+					    sq(radius + eCol->boundingBox.max.x) > distSq)) {
 						return e;
 					}
 				}
@@ -1302,6 +1405,12 @@ CWorld::FindObjectsIntersectingAngledCollisionBoxSectorList(CPtrList &list, cons
                                                             int16 *nEntitiesFound, int16 maxEntitiesToFind,
                                                             CEntity **aEntities)
 {
+#ifdef PSP
+	float boxHalfX = Max(Abs(boundingBox.min.x), Abs(boundingBox.max.x));
+	float boxHalfY = Max(Abs(boundingBox.min.y), Abs(boundingBox.max.y));
+	float boxHalfZ = Max(Abs(boundingBox.min.z), Abs(boundingBox.max.z));
+	float boxRad = Sqrt(boxHalfX*boxHalfX + boxHalfY*boxHalfY + boxHalfZ*boxHalfZ);
+#endif
 	for(CPtrNode *pNode = list.first; pNode; pNode = pNode->next) {
 		CEntity *pEntity = (CEntity *)pNode->item;
 		if(pEntity->m_scanCode != GetCurrentScanCode()) {
@@ -1309,6 +1418,11 @@ CWorld::FindObjectsIntersectingAngledCollisionBoxSectorList(CPtrList &list, cons
 			CColSphere sphere;
 			CVector vecDistance = pEntity->GetPosition() - position;
 			sphere.radius = pEntity->GetBoundRadius();
+#ifdef PSP
+			float maxR = sphere.radius + boxRad;
+			if(vecDistance.MagnitudeSqr() > maxR * maxR)
+				continue;
+#endif
 			sphere.center = Multiply3x3(vecDistance, matrix);
 			if(CCollision::TestSphereBox(sphere, boundingBox) && *nEntitiesFound < maxEntitiesToFind) {
 				if(aEntities) aEntities[*nEntitiesFound] = pEntity;
@@ -1987,6 +2101,22 @@ CWorld::Process(void)
 			if(movingEnt->bRemoveFromWorld) {
 				RemoveEntityInsteadOfProcessingIt(movingEnt);
 			} else {
+#ifdef PSP
+				// Under heavy load (pspDynHorizonT < 0.50), throttle distant (> 42 m)
+				// non-mission offscreen/low-priority ambient vehicles to every 2nd frame
+				// to keep W: physics/collision updates bounded around 5-7 ms.
+				if(pspDynHorizonT < 0.50f && movingEnt->IsVehicle()) {
+					CVehicle *veh = (CVehicle *)movingEnt;
+					if(veh->VehicleCreatedBy != MISSION_VEHICLE && veh != FindPlayerVehicle() &&
+					   !veh->bIsLawEnforcer && (veh->bOffscreen || veh->GetStatus() == STATUS_SIMPLE)) {
+						if((veh->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > SQR(42.0f)) {
+							uint32 poolIdx = (uint32)CPools::GetVehiclePool()->GetJustIndex(veh);
+							if(((CTimer::GetFrameCounter() + poolIdx) & 1u) != 0)
+								continue;
+						}
+					}
+				}
+#endif
 				movingEnt->ProcessControl();
 				if(movingEnt->GetIsStatic()) { movingEnt->RemoveFromMovingList(); }
 			}
@@ -2027,14 +2157,24 @@ CWorld::Process(void)
 			}
 			bNoMoreCollisionTorque = true;
 			for(int i = 0; i < 4; i++) {
+#ifdef PSP
+				bool anyUnsafe = false;
+#endif
 				for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 					CEntity *movingEnt = (CEntity *)node->item;
 					if(!movingEnt->bIsInSafePosition) {
+#ifdef PSP
+						anyUnsafe = true;
+#endif
 						movingEnt->ProcessCollision();
 						movingEnt->GetMatrix().UpdateRW();
 						movingEnt->UpdateRwFrame();
 					}
 				}
+#ifdef PSP
+				if(!anyUnsafe)
+					break;
+#endif
 			}
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;

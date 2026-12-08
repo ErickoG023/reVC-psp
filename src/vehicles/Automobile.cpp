@@ -1768,9 +1768,18 @@ CAutomobile::PreRender(void)
 
 	float fwdSpeed = DotProduct(m_vecMoveSpeed, GetForward())*180.0f;
 
+#ifdef PSP
+	bool pspDistantVeh = (this != FindPlayerVehicle() && !IsRealHeli() && GetModelIndex() != MI_DODO &&
+		(GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > SQR(38.0f));
+#endif
 
 	// Wheel particles
 
+#ifdef PSP
+	if(pspDistantVeh){
+		; // skip wheel dirt/smoke/rain/exhaust particles beyond 38 m
+	}else
+#endif
 	if(GetModelIndex() == MI_DODO || GetVehicleAppearance() != VEHICLE_APPEARANCE_CAR){
 		; // nothing
 	}else if(GetModelIndex() == MI_RCBANDIT){
@@ -1967,7 +1976,11 @@ CAutomobile::PreRender(void)
 
 
 	// Rain on roof
-	if(!CCullZones::CamNoRain() && !CCullZones::PlayerNoRain() &&
+	if(
+#ifdef PSP
+	   !pspDistantVeh &&
+#endif
+	   !CCullZones::CamNoRain() && !CCullZones::PlayerNoRain() &&
 	   Abs(fwdSpeed) < 20.0f && CWeather::Rain > 0.02f){
 		CColModel *colModel = GetColModel();
 
@@ -1991,10 +2004,17 @@ CAutomobile::PreRender(void)
 		}
 	}
 
+#ifdef PSP
+	if(!pspDistantVeh)
+#endif
 	AddDamagedVehicleParticles();
 
 	// Exhaust smoke
-	if(bEngineOn && !(pHandling->Flags & HANDLING_NO_EXHAUST) && fwdSpeed < 130.0f){
+	if(
+#ifdef PSP
+	   !pspDistantVeh &&
+#endif
+	   bEngineOn && !(pHandling->Flags & HANDLING_NO_EXHAUST) && fwdSpeed < 130.0f){
 		CVector exhaustPos = mi->m_positions[CAR_POS_EXHAUST];
 		CVector pos1, pos2, dir1, dir2;
 
@@ -2238,6 +2258,13 @@ CAutomobile::PreRender(void)
 		CClock::GetHours() > 19 && CClock::GetMinutes() > (m_randomSeed & 0x3F) ||
 		CClock::GetHours() < 7 ||
 		CClock::GetHours() < 8 && CClock::GetMinutes() < (m_randomSeed & 0x3F) ||
+#ifdef PSP
+		CWeather::Rain > 0.05f ||
+		CWeather::OldWeatherType == WEATHER_RAINY || CWeather::NewWeatherType == WEATHER_RAINY ||
+		CWeather::OldWeatherType == WEATHER_CLOUDY || CWeather::NewWeatherType == WEATHER_CLOUDY ||
+		CWeather::OldWeatherType == WEATHER_FOGGY || CWeather::NewWeatherType == WEATHER_FOGGY ||
+		CWeather::OldWeatherType == WEATHER_HURRICANE || CWeather::NewWeatherType == WEATHER_HURRICANE ||
+#endif
 		m_randomSeed/50000.0f < CWeather::Foggyness ||
 		m_randomSeed/50000.0f < CWeather::WetRoads;
 	if(shouldLightsBeOn != bLightsOn && GetStatus() != STATUS_WRECKED){
@@ -2547,6 +2574,12 @@ CAutomobile::PreRender(void)
 	else
 		CShadows::StoreShadowForVehicle(this, VEH_SHD_TYPE_CAR);
 
+#ifdef PSP
+	// Beyond 38 m, vehicles draw their single _vlo shell and skip separate wheel/door
+	// atomics: skip sun-glare coronas and per-wheel/per-door RwFrame matrix rebuilds.
+	if(pspDistantVeh)
+		return;
+#endif
 	DoSunGlare();
 
 	// Heli dust
@@ -2946,7 +2979,7 @@ CAutomobile::PreRender(void)
 					rotation = m_fPropellerRotation;
 				}else{
 					float wave = Sin((CTimer::GetTimeInMilliseconds()%10000)/70.0f);
-					rotation = m_fPropellerRotation + 0.13*wave;
+					rotation = m_fPropellerRotation + 0.13f*wave;
 				}
 			}
 		}else{
@@ -3024,8 +3057,39 @@ CAutomobile::Render(void)
 			RpAtomicRender((RpAtomic*)GetFirstObject(m_aCarNodes[CAR_WHEEL_RM]));
 		if(m_aCarNodes[CAR_WHEEL_LM])
 			RpAtomicRender((RpAtomic*)GetFirstObject(m_aCarNodes[CAR_WHEEL_LM]));
-	}else
+	}else{
 		CEntity::Render();
+#ifdef PSP
+		// SilentPatch-style dual rear wheels on heavy commercial trucks (skipped beyond 38 m _vlo range).
+		int32 model = GetModelIndex();
+		if((model == MI_FLATBED || model == MI_YANKEE || model == MI_PACKER ||
+		    model == MI_LINERUN || model == MI_BENSON || model == MI_MULE) &&
+		   (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() < SQR(38.0f)){
+			static const int32 dualNodes[4] = { CAR_WHEEL_RB, CAR_WHEEL_LB, CAR_WHEEL_RM, CAR_WHEEL_LM };
+			static const float dualSign[4]  = { -1.0f, 1.0f, -1.0f, 1.0f };
+			float offset = 0.26f * mi->m_wheelScale;
+			if(pHandling->Flags & HANDLING_FAT_REARW)
+				offset *= 1.15f;
+			const CVector &right = GetRight();
+			for(int32 w = 0; w < 4; w++){
+				RwFrame *wf = m_aCarNodes[dualNodes[w]];
+				if(wf == nil)
+					continue;
+				RpAtomic *wa = (RpAtomic*)GetFirstObject(wf);
+				if(wa == nil || !(RpAtomicGetFlags(wa) & rpATOMICRENDER))
+					continue;
+				RwMatrix *ltm = RwFrameGetLTM(wf);
+				RwV3d origPos = ltm->pos;
+				float s = dualSign[w] * offset;
+				ltm->pos.x += right.x * s;
+				ltm->pos.y += right.y * s;
+				ltm->pos.z += right.z * s;
+				RpAtomicRender(wa);
+				ltm->pos = origPos;
+			}
+		}
+#endif
+	}
 }
 
 int32

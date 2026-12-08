@@ -2581,15 +2581,26 @@ CCamera::ProcessWideScreenOn(void)
 		m_fFOV_Wide_Screen = 0.0f;
 		m_fWideScreenReductionAmount = 0.0f;
 	}else{
+#ifdef PSP
+		// Native 16:9 (480x272) display: keep cutscenes & widescreen shots full-screen.
+		m_fFOV_Wide_Screen = 0.0f;
+		m_fWideScreenReductionAmount = 0.0f;
+		m_ScreenReductionPercentage = 0.0f;
+#else
 		m_fFOV_Wide_Screen = 0.3f*Cams[ActiveCam].FOV;
 		m_fWideScreenReductionAmount = 1.0f;
 		m_ScreenReductionPercentage = 30.0f;
+#endif
 	}
 }
 
 void
 CCamera::DrawBordersForWideScreen(void)
 {
+#ifdef PSP
+	m_fWideScreenReductionAmount = 0.0f;
+	return;
+#endif
 	float bottom, top;
 	if (m_WideScreenOn) {
 		float borderSize = (SCREEN_HEIGHT / 2) * (m_ScreenReductionPercentage / 100.f);
@@ -4107,6 +4118,89 @@ CCamera::IsPointVisible(const CVector &center, const CMatrix *mat)
 bool
 CCamera::IsSphereVisible(const CVector &center, float radius, const CMatrix *mat)
 {
+#if defined(PSP) && !defined(N3DS)
+	// Evaluate camera-space depth (c.y) first so behind-camera and beyond-far
+	// spheres reject immediately before touching the 4 side frustum planes.
+	float cy = mat->ry * center.x + mat->fy * center.y + mat->uy * center.z + mat->py;
+	if(cy + radius < CDraw::GetNearClipZ()) return false;
+	if(cy - radius > CDraw::GetFarClipZ()) return false;
+
+	// Cache the 4 world-space side frustum planes as 4x4 VFPU columns whenever
+	// the camera matrix or frustum normals change, then test all 4 planes in parallel.
+	static float __attribute__((aligned(16))) s_frustCols[16];
+	static float s_cRx, s_cRy, s_cFy, s_cPx, s_cPy, s_cPz, s_cN0x, s_cN2z;
+	static bool s_frustValid = false;
+	float n0x = m_vecFrustumNormals[0].x, n0y = m_vecFrustumNormals[0].y;
+	float n2z = m_vecFrustumNormals[2].z;
+	if(!s_frustValid || mat->px != s_cPx || mat->py != s_cPy || mat->pz != s_cPz ||
+	   mat->rx != s_cRx || mat->ry != s_cRy || mat->fy != s_cFy ||
+	   n0x != s_cN0x || n2z != s_cN2z){
+		float n1x = m_vecFrustumNormals[1].x, n1y = m_vecFrustumNormals[1].y;
+		float n2y = m_vecFrustumNormals[2].y;
+		float n3y = m_vecFrustumNormals[3].y, n3z = m_vecFrustumNormals[3].z;
+		// Column 0: X coefficients of planes 0..3
+		s_frustCols[0]  = mat->rx * n0x + mat->ry * n0y;
+		s_frustCols[1]  = mat->rx * n1x + mat->ry * n1y;
+		s_frustCols[2]  = mat->ry * n2y + mat->rz * n2z;
+		s_frustCols[3]  = mat->ry * n3y + mat->rz * n3z;
+		// Column 1: Y coefficients of planes 0..3
+		s_frustCols[4]  = mat->fx * n0x + mat->fy * n0y;
+		s_frustCols[5]  = mat->fx * n1x + mat->fy * n1y;
+		s_frustCols[6]  = mat->fy * n2y + mat->fz * n2z;
+		s_frustCols[7]  = mat->fy * n3y + mat->fz * n3z;
+		// Column 2: Z coefficients of planes 0..3
+		s_frustCols[8]  = mat->ux * n0x + mat->uy * n0y;
+		s_frustCols[9]  = mat->ux * n1x + mat->uy * n1y;
+		s_frustCols[10] = mat->uy * n2y + mat->uz * n2z;
+		s_frustCols[11] = mat->uy * n3y + mat->uz * n3z;
+		// Column 3: W offsets of planes 0..3
+		s_frustCols[12] = mat->px * n0x + mat->py * n0y;
+		s_frustCols[13] = mat->px * n1x + mat->py * n1y;
+		s_frustCols[14] = mat->py * n2y + mat->pz * n2z;
+		s_frustCols[15] = mat->py * n3y + mat->pz * n3z;
+		s_cRx = mat->rx; s_cRy = mat->ry; s_cFy = mat->fy;
+		s_cPx = mat->px; s_cPy = mat->py; s_cPz = mat->pz;
+		s_cN0x = n0x; s_cN2z = n2z;
+		s_frustValid = true;
+	}
+	// Use alignment-safe sv.s to write stack results (MIPS Allegrex ABI only
+	// guarantees 8-byte stack alignment; s_frustCols is static 16-byte aligned).
+	float dists[4];
+	__asm__ volatile(
+		"lv.q  C000,  0(%1)\n"
+		"lv.q  C010, 16(%1)\n"
+		"lv.q  C020, 32(%1)\n"
+		"lv.q  C030, 48(%1)\n"
+		"lv.s  S100,  0(%2)\n"
+		"lv.s  S101,  4(%2)\n"
+		"lv.s  S102,  8(%2)\n"
+		"vscl.q C200, C000, S100\n"
+		"vscl.q C210, C010, S101\n"
+		"vscl.q C220, C020, S102\n"
+		"vadd.q C200, C200, C210\n"
+		"vadd.q C220, C220, C030\n"
+		"vadd.q C200, C200, C220\n"
+		"sv.s  S200,  0(%0)\n"
+		"sv.s  S201,  4(%0)\n"
+		"sv.s  S202,  8(%0)\n"
+		"sv.s  S203, 12(%0)\n"
+		:
+		: "r"(dists), "r"(s_frustCols), "r"(&center)
+		: "memory"
+	);
+	return !(dists[0] > radius || dists[1] > radius || dists[2] > radius || dists[3] > radius);
+#elif defined(PSP)
+	float cy = mat->ry * center.x + mat->fy * center.y + mat->uy * center.z + mat->py;
+	if(cy + radius < CDraw::GetNearClipZ()) return false;
+	if(cy - radius > CDraw::GetFarClipZ()) return false;
+	float cx = mat->rx * center.x + mat->fx * center.y + mat->ux * center.z + mat->px;
+	if(cx * m_vecFrustumNormals[0].x + cy * m_vecFrustumNormals[0].y > radius) return false;
+	if(cx * m_vecFrustumNormals[1].x + cy * m_vecFrustumNormals[1].y > radius) return false;
+	float cz = mat->rz * center.x + mat->fz * center.y + mat->uz * center.z + mat->pz;
+	if(cy * m_vecFrustumNormals[2].y + cz * m_vecFrustumNormals[2].z > radius) return false;
+	if(cy * m_vecFrustumNormals[3].y + cz * m_vecFrustumNormals[3].z > radius) return false;
+	return true;
+#else
 #ifdef GTA_PS2
 	CVuVector c;
 	TransformPoint(c, *mat, center);
@@ -4125,6 +4219,7 @@ CCamera::IsSphereVisible(const CVector &center, float radius, const CMatrix *mat
 	if(c.y*m_vecFrustumNormals[2].y + c.z*m_vecFrustumNormals[2].z > radius) return false;
 	if(c.y*m_vecFrustumNormals[3].y + c.z*m_vecFrustumNormals[3].z > radius) return false;
 	return true;
+#endif
 }
 
 bool

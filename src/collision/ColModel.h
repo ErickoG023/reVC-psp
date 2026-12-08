@@ -12,7 +12,7 @@
 // PSP: the triangles of a big collision model sorted into the cells of a
 // grid over its x/y extent, so a car or a wheel only tests the triangles
 // near it instead of the whole ground model
-#define COLGRID_MAX 8
+#define COLGRID_MAX 12
 struct CColGrid
 {
 	int32 numCells;
@@ -63,5 +63,45 @@ struct CColModel
 	void operator delete(void *p, size_t) throw();
 	CColModel& operator=(const CColModel& other);
 };
+
+#ifdef PSP
+// Iterates triangle indices in CColModel overlapping a model-space 2D AABB
+// using CColGrid cells when built, falling back linearly otherwise.
+struct CColGridBoxIter
+{
+	const CColGrid *grid;
+	int numTris;
+	float minx, miny, maxx, maxy;
+	int cell, k, kEnd;
+
+	void Init(const CColModel &model, float x0, float y0, float x1, float y1) {
+		grid = model.GetGrid();
+		numTris = model.numTriangles;
+		minx = x0; miny = y0; maxx = x1; maxy = y1;
+		cell = 0; k = 0; kEnd = 0;
+	}
+
+	int Next(void) {
+		if(grid){
+			if(k >= kEnd){
+				for(; cell < grid->numCells; cell++){
+					const float *b = grid->cellBox[cell];
+					if(maxx < b[0] || minx > b[2] || maxy < b[1] || miny > b[3])
+						continue;
+					if(grid->start[cell] < grid->start[cell+1])
+						break;
+				}
+				if(cell >= grid->numCells)
+					return -1;
+				k = grid->start[cell];
+				kEnd = grid->start[cell+1];
+				cell++;
+			}
+			return grid->tris[k++];
+		}
+		return k < numTris ? k++ : -1;
+	}
+};
+#endif
 
 #endif // __GTA_COLMODEL_H__

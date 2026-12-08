@@ -250,6 +250,9 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 #ifdef PSP
 	// shadows=0: no light pools, blood, scorch marks or other ground decals
 	if(pspTune.shadows < 1) return false;
+	// Tighten ground decal / light-pool distance on PSP to reduce eDRAM alpha fillrate
+	if(fDrawDistance > 28.0f)
+		fDrawDistance = 28.0f;
 #endif
 	ASSERT(pPosn != nil);
 
@@ -351,11 +354,16 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 		}
 		else
 		{
+#ifdef PSP
+			const int32 maxStaticSlots = 24;
+#else
+			const int32 maxStaticSlots = MAX_STATICSHADOWS;
+#endif
 			nSlot = 0;
-			while ( nSlot < MAX_STATICSHADOWS && aStaticShadows[nSlot].m_pPolyBunch != nil )
+			while ( nSlot < maxStaticSlots && aStaticShadows[nSlot].m_pPolyBunch != nil )
 				nSlot++;
 
-			if ( nSlot != MAX_STATICSHADOWS )
+			if ( nSlot != maxStaticSlots )
 			{
 				aStaticShadows[nSlot].m_nId              = nID;
 				aStaticShadows[nSlot].m_nType            = ShadowType;
@@ -476,6 +484,13 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowType, RwTexture *pTexture, CVector
 #ifdef PSP
 	// shadows=0: no light pools, blood, scorch marks or other ground decals
 	if(pspTune.shadows < 1) return;
+	// Trim distant/excess dynamic ground shadows to save eDRAM alpha-blend fillrate
+	if(pShadow == nil){
+		if(ShadowsStoredToBeRendered >= 24)
+			return;
+		if((*pPosn - TheCamera.GetPosition()).MagnitudeSqr2D() > 22.0f * 22.0f)
+			return;
+	}
 #endif
 	ASSERT(pTexture != nil);
 	ASSERT(pPosn != nil);
@@ -525,15 +540,27 @@ CShadows::StoreShadowForVehicle(CVehicle *pCar, VEH_SHD_TYPE type)
 		{
 			case VEH_SHD_TYPE_SEAPLANE:
 			case VEH_SHD_TYPE_RCPLANE:
+#ifdef PSP
+				fDrawDistance = 80.0f;
+#else
 				fDrawDistance = 144.0f;
+#endif
 				break;
 				
 			case VEH_SHD_TYPE_HELI:
+#ifdef PSP
+				fDrawDistance = 80.0f;
+#else
 				fDrawDistance = 144.0f;
+#endif
 				break;
 				
 			default:
+#ifdef PSP
+				fDrawDistance = 15.0f;
+#else
 				fDrawDistance = 18.0f;
+#endif
 				break;
 		}
 
@@ -1094,6 +1121,9 @@ CShadows::SetRenderModeForShadowType(uint8 ShadowType)
 void
 CShadows::RenderStoredShadows(void)
 {
+	if ( ShadowsStoredToBeRendered == 0 )
+		return;
+
 	PUSH_RENDERGROUP("CShadows::RenderStoredShadows");
 
 	RenderBuffer::ClearRenderBuffer();
@@ -1277,6 +1307,18 @@ CShadows::RenderStoredShadows(void)
 void
 CShadows::RenderStaticShadows(void)
 {
+	bool anyStatic = false;
+	for ( int32 i = 0; i < MAX_STATICSHADOWS; i++ )
+	{
+		if ( aStaticShadows[i].m_pPolyBunch != nil )
+		{
+			anyStatic = true;
+			break;
+		}
+	}
+	if ( !anyStatic )
+		return;
+
 	PUSH_RENDERGROUP("CShadows::RenderStaticShadows");
 
 	RenderBuffer::ClearRenderBuffer();
@@ -1602,6 +1644,9 @@ CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, fl
 			pCol->boundingBox.GetSize().y);
 #endif
 	
+	if ( pCol->numTriangles <= 0 )
+		return;
+
 	CCollision::CalculateTrianglePlanes(pCol);
 
 	float fFrontRight    = DotProduct2D(CVector2D(fFrontX, fFrontY),     pEntity->GetRight());
@@ -1632,17 +1677,32 @@ CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, fl
 	float MaxZ = pPosn->z - pEntity->GetPosition().z;
 	float MinZ = MaxZ - fZDistance;
 
+#ifdef PSP
+	CColTrianglePlane *pColTriPlanes = pCol->trianglePlanes;
+	ASSERT(pColTriPlanes != nil);
+	CColTriangle *pColTri = pCol->triangles;
+	ASSERT(pColTri != nil);
+
+	CColGridBoxIter iter;
+	iter.Init(*pCol, MinX, MinY, MaxX, MaxY);
+	int32 i;
+	while ( (i = iter.Next()) >= 0 )
+	{
+#else
 	for ( int32 i = 0; i < pCol->numTriangles; i++ )
 	{
 		CColTrianglePlane *pColTriPlanes = pCol->trianglePlanes;
 		ASSERT(pColTriPlanes != nil);
+#endif
 
 		CVector normal;
 		pColTriPlanes[i].GetNormal(normal);
 		if ( Abs(normal.z) > 0.1f )
 		{
+#ifndef PSP
 			CColTriangle *pColTri = pCol->triangles;
 			ASSERT(pColTri != nil);
+#endif
 
 			CVector PointA, PointB, PointC;
 

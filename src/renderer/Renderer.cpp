@@ -27,7 +27,7 @@
 #include "Frontend.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
-namespace rw { namespace psp { extern int32 worldDepthBias; } }
+namespace rw { namespace psp { extern int32 worldDepthBias; extern bool32 envMapEnabled; } }
 extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
 #endif
 
@@ -202,6 +202,18 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 
 	resetLights = e->SetupLighting();
 
+#ifdef PSP
+	rw::bool32 prevEnvMap = rw::psp::envMapEnabled;
+	bool pspDistantVeh = false;
+	if(e->IsVehicle()){
+		float vehDistSq = (e->GetPosition() - ms_vecCameraPosition).MagnitudeSqr();
+		if(vehDistSq > SQR(38.0f)){
+			pspDistantVeh = true;
+			rw::psp::envMapEnabled = 0;
+		}
+	}
+#endif
+
 	if(e->IsVehicle()){
 		// unfortunately can't use GetClump here
 		CVisibilityPlugins::SetupVehicleVariables((RpClump*)e->m_rwObject);
@@ -211,13 +223,28 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	// Render Peds in vehicle before vehicle itself
 	if(e->IsVehicle()){
 		veh = (CVehicle*)e;
-		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
-			veh->pDriver->Render();
-		for(i = 0; i < 8; i++)
-			if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
-				veh->pPassengers[i]->Render();
+#ifdef PSP
+		// Beyond 38 m, skip interior driver/passenger skinned draws inside closed cars
+		// (already using opaque _vlo body shells), preserving riders on bikes & boats.
+		bool skipOccupants = pspDistantVeh && veh->IsCar() && !veh->IsBike() && !veh->IsBoat();
+		if(!skipOccupants)
+#endif
+		{
+			if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
+				veh->pDriver->Render();
+			for(i = 0; i < 8; i++)
+				if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
+					veh->pPassengers[i]->Render();
+		}
 		SetCullMode(rwCULLMODECULLNONE);
 	}
+#ifdef PSP
+	else if(!e->IsPed()){
+		// Enforce hardware GU_CULL_FACE on all static world buildings/props/dummies
+		// (librw state cache skips GE emission when already CULLBACK).
+		SetCullMode(rwCULLMODECULLBACK);
+	}
+#endif
 	e->Render();
 
 	if(e->IsVehicle()){
@@ -226,6 +253,10 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 		e->bImBeingRendered = false;
 		SetCullMode(rwCULLMODECULLBACK);
 	}
+#ifdef PSP
+	if(pspDistantVeh)
+		rw::psp::envMapEnabled = prevEnvMap;
+#endif
 
 	e->RemoveLighting(resetLights);
 
@@ -265,17 +296,191 @@ CRenderer::RenderRoads(void)
 #ifdef PSP
 	// roads in front of the ground under them (16 bit depth buffer)
 	rw::psp::worldDepthBias = pspTune.roadDepthBias;
+	const bool pspNoPointLights = (CPointLights::NumLights == 0);
+	const rw::bool32 pspCheckTess = pspTune.groundFix > 0.0f ? 1 : 0;
 #endif
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		e = ms_aVisibleEntityPtrs[i];
-		if(IsRoad(e))
+		if(IsRoad(e)){
+#ifdef PSP
+			if(pspNoPointLights &&
+#ifndef FINAL
+			   !gbDontRenderBuildings &&
+#endif
+#ifndef MASTER
+			   !gbShowCollisionPolys && !gbShowCollisionPolysReflections && !gbShowCollisionPolysNoShadows &&
+#endif
+			   e->m_rwObject != nil && RwObjectGetType(e->m_rwObject) == rpATOMIC){
+				e->bImBeingRendered = true;
+				rw::psp::renderStaticWorldAtomic((rw::Atomic*)e->m_rwObject, pspCheckTess);
+				e->bImBeingRendered = false;
+			}else
+#endif
 			RenderOneRoad(e);
+		}
 	}
 #ifdef PSP
 	rw::psp::worldDepthBias = 0;
 #endif
 	POP_RENDERGROUP();
 }
+
+#ifdef PSP
+// Pre-allocated texture/CLUT batching buffer (2000 * 12 = 24 KB static BSS, 0 per-frame heap).
+// Reused sequentially by RenderEverythingBarRoads() and CVisibilityPlugins::RenderFadingEntities().
+struct PspTexSortEntry
+{
+	CEntity *ent;
+	uintptr tex;
+	uint16 bucket;
+	uint16 modelIndex;
+};
+
+static PspTexSortEntry __attribute__((aligned(16))) s_pspSortBuf[NUMVISIBLEENTITIES];
+static int32 s_pspCutoutCount;
+static float s_pspProjPixelScale = 260.0f;	// (SCR_HEIGHT * 0.5f) / viewWindow.y, updated in ScanWorld()
+
+// Always use 16-byte aligned static BSS instead of hardware Scratchpad (0x00010000)
+// so third-party CFW plugins (prxshot, cwcheat, FPS overlays) cannot corrupt sort pointers.
+static inline PspTexSortEntry*
+pspAcquireSortBuf(int32)
+{
+	return s_pspSortBuf;
+}
+
+static inline uintptr
+pspEntityPrimaryTex(CEntity *e)
+{
+	if(e == nil || e->m_rwObject == nil)
+		return 0;
+	if(RwObjectGetType(e->m_rwObject) != rpATOMIC)
+		return 0;
+	RpGeometry *geo = RpAtomicGetGeometry((RpAtomic*)e->m_rwObject);
+	if(geo == nil || geo->matList.numMaterials <= 0)
+		return 0;
+	RpMaterial *mat = geo->matList.materials[0];
+	return mat ? (uintptr)RpMaterialGetTexture(mat) : 0;
+}
+
+static inline bool
+pspTexSortLess(const PspTexSortEntry &a, const PspTexSortEntry &b)
+{
+	if(a.bucket != b.bucket) return a.bucket < b.bucket;
+	if(a.tex != b.tex) return a.tex < b.tex;
+	return a.modelIndex < b.modelIndex;
+}
+
+static void
+pspSortTexEntries(PspTexSortEntry *arr, int32 n)
+{
+	if(n <= 1)
+		return;
+	int32 stackLo[32], stackHi[32];
+	int32 top = 0;
+	int32 lo = 0, hi = n - 1;
+	for(;;){
+		while(hi - lo > 16){
+			int32 mid = lo + ((hi - lo) >> 1);
+			if(pspTexSortLess(arr[mid], arr[lo])){ PspTexSortEntry t = arr[lo]; arr[lo] = arr[mid]; arr[mid] = t; }
+			if(pspTexSortLess(arr[hi], arr[lo])){ PspTexSortEntry t = arr[lo]; arr[lo] = arr[hi]; arr[hi] = t; }
+			if(pspTexSortLess(arr[hi], arr[mid])){ PspTexSortEntry t = arr[mid]; arr[mid] = arr[hi]; arr[hi] = t; }
+			PspTexSortEntry pivot = arr[mid];
+			int32 i = lo - 1, j = hi + 1;
+			for(;;){
+				do { i++; } while(pspTexSortLess(arr[i], pivot));
+				do { j--; } while(pspTexSortLess(pivot, arr[j]));
+				if(i >= j)
+					break;
+				PspTexSortEntry t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+			}
+			if(j - lo < hi - (j + 1)){
+				stackLo[top] = j + 1;
+				stackHi[top] = hi;
+				top++;
+				hi = j;
+			}else{
+				stackLo[top] = lo;
+				stackHi[top] = j;
+				top++;
+				lo = j + 1;
+			}
+		}
+		for(int32 i = lo + 1; i <= hi; i++){
+			PspTexSortEntry v = arr[i];
+			int32 j = i - 1;
+			while(j >= lo && pspTexSortLess(v, arr[j])){
+				arr[j + 1] = arr[j];
+				j--;
+			}
+			arr[j + 1] = v;
+		}
+		if(top == 0)
+			break;
+		top--;
+		lo = stackLo[top];
+		hi = stackHi[top];
+	}
+}
+
+void
+CRenderer::PspResetCutoutBatch(void)
+{
+	s_pspCutoutCount = 0;
+}
+
+bool
+CRenderer::PspAddCutoutEntity(CEntity *ent)
+{
+	PspTexSortEntry *buf = pspAcquireSortBuf(NUMALPHAENTITYLIST * 3);
+	if(s_pspCutoutCount >= NUMVISIBLEENTITIES)
+		return false;
+	PspTexSortEntry &dst = buf[s_pspCutoutCount++];
+	dst.ent = ent;
+	dst.tex = pspEntityPrimaryTex(ent);
+	dst.bucket = 0;
+	dst.modelIndex = (uint16)ent->GetModelIndex();
+	return true;
+}
+
+void
+CRenderer::PspFlushSortedCutouts(void)
+{
+	if(s_pspCutoutCount <= 0)
+		return;
+	SetCullMode(rwCULLMODECULLBACK);
+	PspTexSortEntry *buf = pspAcquireSortBuf(NUMALPHAENTITYLIST * 3);
+	pspSortTexEntries(buf, s_pspCutoutCount);
+	const bool noPointLights = (CPointLights::NumLights == 0);
+	for(int32 i = 0; i < s_pspCutoutCount; i++){
+		CEntity *e = buf[i].ent;
+#ifndef FINAL
+		if(e->IsBuilding() && gbDontRenderBuildings)
+			continue;
+		if(e->IsDummy() && gbDontRenderObjects)
+			continue;
+#endif
+#ifdef PSP_PROFILE_ENTITIES
+		unsigned int t0 = pspTimeUs();
+#endif
+		if(noPointLights &&
+#ifndef MASTER
+		   !gbShowCollisionPolys && !gbShowCollisionPolysReflections && !gbShowCollisionPolysNoShadows &&
+#endif
+		   (e->IsBuilding() || e->IsDummy()) && e->m_rwObject != nil && RwObjectGetType(e->m_rwObject) == rpATOMIC){
+			e->bImBeingRendered = true;
+			rw::psp::renderStaticWorldAtomic((rw::Atomic*)e->m_rwObject, 0);
+			e->bImBeingRendered = false;
+		}else{
+			RenderOneNonRoad(e);
+		}
+#ifdef PSP_PROFILE_ENTITIES
+		unsigned int dt = pspTimeUs() - t0;
+		if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+#endif
+	}
+	s_pspCutoutCount = 0;
+}
+#endif
 
 inline bool PutIntoSortedVehicleList(CVehicle *veh)
 {
@@ -303,6 +508,121 @@ CRenderer::RenderEverythingBarRoads(void)
 	SetCullMode(rwCULLMODECULLBACK);
 	gSortedVehiclesAndPeds.Clear();
 
+#ifdef PSP
+	PspTexSortEntry *sortBuf = pspAcquireSortBuf(ms_nNoOfVisibleEntities);
+	int32 nSort = 0;
+	const float camX = ms_vecCameraPosition.x;
+	const float camY = ms_vecCameraPosition.y;
+	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
+		e = ms_aVisibleEntityPtrs[i];
+
+		if(IsRoad(e))
+			continue;
+
+		if(e->IsVehicle() ||
+		   (e->IsPed() && e->m_rwObject != nil && CVisibilityPlugins::GetClumpAlpha((RpClump*)e->m_rwObject) != 255)){
+			if(e->IsVehicle() && PutIntoSortedVehicleList((CVehicle*)e)){
+				ei.ent = e;
+				ei.sort = (ms_vecCameraPosition - e->GetPosition()).MagnitudeSqr();
+				gSortedVehiclesAndPeds.InsertSorted(ei);
+			}else{
+				if(!CVisibilityPlugins::InsertEntityIntoSortedList(e, (ms_vecCameraPosition - e->GetPosition()).Magnitude())){
+					printf("Ran out of space in alpha entity list");
+					RenderOneNonRoad(e);
+				}
+			}
+		}else{
+			uint16 bucket;
+			bool isOpaqueStatic = false;
+			if(e->IsBuilding()){
+				if(e->bIsBIGBuilding)
+					bucket = 3;
+				else
+					isOpaqueStatic = true;
+			}else if(e->IsDummy()){
+				isOpaqueStatic = true;
+			}else if(e->IsObject()){
+				CObject *obj = (CObject*)e;
+				bool litObj = obj->bRenderScorched || obj->bIsPickup || obj->bIsWeapon ||
+					(obj->m_rwObject && RwObjectGetType(obj->m_rwObject) != rpATOMIC);
+				if(litObj)
+					bucket = 4;
+				else
+					isOpaqueStatic = true;
+			}else{
+				// Opaque peds & clumps: keep after ambient buildings so directional lighting
+				// does not thrash building state.
+				bucket = 4;
+			}
+			if(isOpaqueStatic){
+				// Early-Z coarse distance banding for foreground opaque buildings/props:
+				// <50m (band 0), 50-130m (band 1), >130m (band 2) so nearby walls write
+				// 16-bit Z first and reject occluded buildings before texturing.
+				const CVector &p = e->GetPosition();
+				float dx = p.x - camX, dy = p.y - camY;
+				float dSq = dx*dx + dy*dy;
+				bucket = dSq < 2500.0f ? 0 : (dSq < 16900.0f ? 1 : 2);
+			}
+			PspTexSortEntry &dst = sortBuf[nSort++];
+			dst.ent = e;
+			dst.tex = pspEntityPrimaryTex(e);
+			dst.bucket = bucket;
+			dst.modelIndex = (uint16)e->GetModelIndex();
+		}
+	}
+	// Ensure hardware backface culling and ambient static lighting are active,
+	// then sort by (early-Z band / bucket, primary RwTexture*, modelIndex).
+	SetCullMode(rwCULLMODECULLBACK);
+	DeActivateDirectional();
+	SetAmbientColours();
+	pspSortTexEntries(sortBuf, nSort);
+	const bool noPointLights = (CPointLights::NumLights == 0);
+	const rw::bool32 checkTess = pspTune.groundFix > 0.0f ? 1 : 0;
+	for(i = 0; i < nSort; i++){
+		e = sortBuf[i].ent;
+#ifdef PSP_PROFILE_ENTITIES
+		unsigned int t0 = pspTimeUs();
+#endif
+		if(sortBuf[i].bucket == 3 &&
+#ifndef FINAL
+		   !gbDontRenderBigBuildings &&
+#endif
+#ifndef MASTER
+		   !gbShowCollisionPolys && !gbShowCollisionPolysReflections && !gbShowCollisionPolysNoShadows &&
+#endif
+		   e->m_rwObject != nil && RwObjectGetType(e->m_rwObject) == rpATOMIC){
+			// Lean fast-path for distant static LOD_* / IslandLOD* buildings:
+			// CULLBACK and DeActivateDirectional() are already active, so submit
+			// straight to renderStaticLodAtomic() without SetupLighting/CPointLights/MatFX.
+			e->bImBeingRendered = true;
+			rw::psp::renderStaticLodAtomic((rw::Atomic*)e->m_rwObject);
+			e->bImBeingRendered = false;
+		}else if(sortBuf[i].bucket <= 2 && noPointLights &&
+#ifndef MASTER
+		   !gbShowCollisionPolys && !gbShowCollisionPolysReflections && !gbShowCollisionPolysNoShadows &&
+#endif
+		   (e->IsBuilding() || e->IsDummy()) && !e->bRenderScorched &&
+		   e->m_rwObject != nil && RwObjectGetType(e->m_rwObject) == rpATOMIC){
+#ifndef FINAL
+			if(e->IsBuilding() && gbDontRenderBuildings)
+				continue;
+			if(e->IsDummy() && gbDontRenderObjects)
+				continue;
+#endif
+			// Fast-path for opaque static world buildings/dummies when no point lights
+			// are active: skips SetupLighting/RemoveLighting/SetCullMode/enumerateLights.
+			e->bImBeingRendered = true;
+			rw::psp::renderStaticWorldAtomic((rw::Atomic*)e->m_rwObject, checkTess);
+			e->bImBeingRendered = false;
+		}else{
+			RenderOneNonRoad(e);
+		}
+#ifdef PSP_PROFILE_ENTITIES
+		unsigned int dt = pspTimeUs() - t0;
+		if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+#endif
+	}
+#else
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		e = ms_aVisibleEntityPtrs[i];
 
@@ -315,7 +635,7 @@ CRenderer::RenderEverythingBarRoads(void)
 #endif
 
 		if(e->IsVehicle() ||
-		   e->IsPed() && CVisibilityPlugins::GetClumpAlpha((RpClump*)e->m_rwObject) != 255){
+		   (e->IsPed() && e->m_rwObject != nil && CVisibilityPlugins::GetClumpAlpha((RpClump*)e->m_rwObject) != 255)){
 			if(e->IsVehicle() && PutIntoSortedVehicleList((CVehicle*)e)){
 				ei.ent = e;
 				ei.sort = (ms_vecCameraPosition - e->GetPosition()).MagnitudeSqr();
@@ -327,16 +647,10 @@ CRenderer::RenderEverythingBarRoads(void)
 				}
 			}
 		}else{
-#ifdef PSP
-			unsigned int t0 = pspTimeUs();
 			RenderOneNonRoad(e);
-			unsigned int dt = pspTimeUs() - t0;
-			if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
-#else
-			RenderOneNonRoad(e);
-#endif
 		}
 	}
+#endif
 	POP_RENDERGROUP();
 }
 
@@ -640,6 +954,9 @@ void
 CRenderer::RenderFadingInUnderwaterEntities(void)
 {
 	PUSH_RENDERGROUP("CRenderer::RenderFadingInUnderwaterEntities");
+#ifdef PSP
+	SetCullMode(rwCULLMODECULLBACK);
+#endif
 	DeActivateDirectional();
 	SetAmbientColours();
 	CVisibilityPlugins::RenderFadingUnderwaterEntities();
@@ -732,6 +1049,24 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 			// All sorts of Clumps
 			if(ent->m_rwObject == nil || !ent->bIsVisible)
 				return VIS_INVISIBLE;
+#ifdef PSP
+			// Early squared-distance reject for ambient vehicles (52-68 m) and peds (44-60 m)
+			// adapted dynamically by dynHorizonT; never cull active mission entities or player.
+			if(ent->IsVehicle()){
+				CVehicle *veh = (CVehicle*)ent;
+				if(veh->VehicleCreatedBy != MISSION_VEHICLE && ent != (CEntity*)FindPlayerVehicle() &&
+				   !veh->IsHeli() && !veh->IsPlane()){
+					if((ent->GetPosition() - ms_vecCameraPosition).MagnitudeSqr() > pspActiveVehDist * pspActiveVehDist)
+						return VIS_INVISIBLE;
+				}
+			}else if(ent->IsPed()){
+				CPed *ped = (CPed*)ent;
+				if(ped->CharCreatedBy != MISSION_CHAR && ent != (CEntity*)FindPlayerPed()){
+					if((ent->GetPosition() - ms_vecCameraPosition).MagnitudeSqr() > pspActivePedDist * pspActivePedDist)
+						return VIS_INVISIBLE;
+				}
+			}
+#endif
 			if(!ent->GetIsOnScreen() || ent->IsEntityOccluded())
 				return VIS_OFFSCREEN;
 			if(ent->bDrawLast){
@@ -762,7 +1097,80 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 	if(!IsAreaVisible(ent->m_area))
 		return VIS_INVISIBLE;
 
+#ifdef PSP
+	// Squared-distance early rejection avoids hundreds of per-frame sqrtf() calls
+	// inside ConstructRenderList() for culled foliage, small props, and distant buildings.
+	float distSq = (ent->GetPosition() - ms_vecCameraPosition).MagnitudeSqr();
+	uint8 vegClass = 1;
+	float pspFadeDist = FADE_DISTANCE;
+	if(!mi->m_isBigBuilding && !mi->m_wetRoadReflection && !mi->m_ignoreDrawDist){
+		vegClass = PspGetVegClass(mi);
+		pspFadeDist = PspGetFadeDistance(mi);
+		if(vegClass == 2){
+			if(pspDynHorizonT < 0.60f)
+				return VIS_INVISIBLE;
+			float lim = 42.0f * pspDynFgLodScale;
+			if(lim > 42.0f) lim = 42.0f;
+			if(distSq > lim * lim)
+				return VIS_INVISIBLE;
+		}else if(vegClass == 3){
+			// Tall palms & trees: exempt from small-prop/pixel culling; reject past
+			// their aggressive 48-115 m dynamic range (no fade band below t=0.55).
+			float treeFade = (pspDynHorizonT >= 0.55f) ? pspFadeDist : 0.0f;
+			float maxD = mi->GetLargestLodDistance() + treeFade;
+			if(distSq > maxD * maxD)
+				return VIS_INVISIBLE;
+		}else if(!ent->bHasPreRenderEffects){
+			CColModel *col = mi->GetColModel();
+			float rad = (col && col->boundingSphere.radius > 0.0f) ? col->boundingSphere.radius : 0.0f;
+			bool isSmallProp = false;
+			if((ent->IsBuilding() || ent->IsDummy()) && rad > 0.0f && rad < 5.0f)
+				isSmallProp = true;
+			else if(ent->IsObject()){
+				CObject *obj = (CObject*)ent;
+				if(!obj->bIsPickup && !obj->bIsWeapon && obj->ObjectCreatedBy == GAME_OBJECT && rad > 0.0f && rad < 3.0f)
+					isSmallProp = true;
+			}
+			if(isSmallProp){
+				// Cull small alpha-tested foliage/bush props when load rises (t < 0.60)
+				if(pspDynHorizonT < 0.60f && mi->m_drawLast && rad < 3.0f && mi->GetNum2dEffects() == 0)
+					return VIS_INVISIBLE;
+				float lim = 50.0f * pspDynFgLodScale + pspFadeDist;
+				float coronaLim = Min(pspActiveLodDist, 550.0f);
+				if(distSq > lim * lim){
+					if(mi->GetNum2dEffects() != 0 && distSq <= coronaLim * coronaLim)
+						ent->ProcessLightsForEntity();
+					return VIS_INVISIBLE;
+				}
+				// Reject small non-LOD props & street furniture projecting < pspPropCullPx (4.5 - 7.0 px)
+				if(distSq > 324.0f){
+					float projNum = rad * s_pspProjPixelScale;
+					if(projNum * projNum < (pspPropCullPx * pspPropCullPx) * distSq){
+						if(mi->GetNum2dEffects() != 0 && distSq <= coronaLim * coronaLim)
+							ent->ProcessLightsForEntity();
+						return VIS_INVISIBLE;
+					}
+				}
+			}else if(ent->IsBuilding() && !ent->bIsBIGBuilding){
+				float fgCap = pspActiveFgDist;
+				float floorMin = rad > 0.0f ? (rad + 16.0f) : 0.0f;
+				if(fgCap < floorMin) fgCap = floorMin;
+				float maxD = fgCap + pspFadeDist;
+				if(distSq > maxD * maxD){
+					// Project2DFX: still emit distant 2dfx streetlight/hotel coronas
+					// even when the detailed 3D building mesh is culled.
+					float coronaLim = Min(pspActiveLodDist, 550.0f);
+					if(mi->GetNum2dEffects() != 0 && distSq <= coronaLim * coronaLim)
+						ent->ProcessLightsForEntity();
+					return VIS_INVISIBLE;
+				}
+			}
+		}
+	}
+	dist = Sqrt(distSq);
+#else
 	dist = (ent->GetPosition() - ms_vecCameraPosition).Magnitude();
+#endif
 
 #ifndef FIX_BUGS
 	// Whatever this is supposed to do, it breaks fading for objects
@@ -815,7 +1223,11 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 
 	// Object is not loaded, figure out what to do
 
+#ifdef PSP
+	if((mi->m_noFade && vegClass != 3) || (vegClass == 3 && pspDynHorizonT < 0.55f)){
+#else
 	if(mi->m_noFade){
+#endif
 		mi->m_isDamaged = false;
 		// request model
 		if(dist - STREAM_DISTANCE < mi->GetLargestLodDistance() && request)
@@ -825,6 +1237,16 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 
 	// We might be fading
 
+#ifdef PSP
+	a = mi->GetAtomicFromDistance(dist - pspFadeDist);
+	mi->m_isDamaged = false;
+	if(a == nil){
+		// request model
+		if(dist - pspFadeDist - STREAM_DISTANCE < mi->GetLargestLodDistance() && request)
+			return VIS_STREAMME;
+		return VIS_INVISIBLE;
+	}
+#else
 	a = mi->GetAtomicFromDistance(dist - FADE_DISTANCE);
 	mi->m_isDamaged = false;
 	if(a == nil){
@@ -833,6 +1255,7 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 			return VIS_STREAMME;
 		return VIS_INVISIBLE;
 	}
+#endif
 
 	if(ent->m_rwObject == nil)
 		ent->CreateRwObject();
@@ -848,16 +1271,6 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 		mi->m_alpha = 255;
 		return VIS_OFFSCREEN;
 	}else{
-#ifdef PSP
-		// no distance fade on the PSP, draw it normally
-		if(mi->m_drawLast || ent->bDrawLast){
-			if(CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist)){
-				ent->bDistanceFade = false;
-				return VIS_INVISIBLE;
-			}
-		}
-		return VIS_VISIBLE;
-#endif
 		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
 		ent->bDistanceFade = true;
 		return VIS_OFFSCREEN;	// Why this?
@@ -902,9 +1315,20 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
 	// This is only the case if there is a non-LOD which is either not
 	// loaded or not completely faded in yet.
 #ifdef PSP
-	// (LOD_DISTANCE shrinks with lod_scale, the detailed models' reach
-	// doesn't always: GetNearDistance is where the detailed model ends)
-	if(dist < mi->GetNearDistance()){
+	// Eliminate the HD vs. LOD_* dead zone dynamically across [74 m, 115 m]:
+	// cap the near check at live pspActiveFgDist so LOD_* skyline meshes render
+	// immediately as soon as the HD building begins fading out.
+	float hdCutoff = pspActiveFgDist;
+	if(nonLOD != nil){
+		CColModel *col = nonLOD->GetColModel();
+		if(col && col->boundingSphere.radius > 0.0f){
+			float floorMin = col->boundingSphere.radius + 16.0f;
+			if(hdCutoff < floorMin)
+				hdCutoff = floorMin;
+		}
+	}
+	float nearLim = Min(mi->GetNearDistance(), hdCutoff);
+	if(dist < nearLim){
 #else
 	if(dist < mi->GetNearDistance() && dist < LOD_DISTANCE){
 #endif
@@ -1062,6 +1486,9 @@ CRenderer::ScanWorld(void)
 {
 	float f = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera);
 	RwV2d vw = *RwCameraGetViewWindow(TheCamera.m_pRwCamera);
+#ifdef PSP
+	s_pspProjPixelScale = vw.y > 0.01f ? (136.0f / vw.y) : 260.0f;
+#endif
 	CVector vectors[9];
 	RwMatrix *cammatrix;
 	RwV2d poly[3];
@@ -1172,12 +1599,27 @@ CRenderer::ScanWorld(void)
 				poly[2].y = CWorld::GetSectorY(vectors[CORNER_LOD_RIGHT].y);
 				ScanSectorPoly(poly, 3, ScanSectorList);
 			}else{
+#ifdef PSP
+				// Keep foreground sector-poly scan tight (pspActiveFgDist + 30 m)
+				// so W:/V: sector scans stay lean while ScanBigBuildingList() draws LOD_*.
+				float fgScan = Min(f, pspActiveFgDist + 30.0f);
+				float fgRatio = f > 1.0f ? (fgScan / f) : 1.0f;
+				CVector fl = vectors[CORNER_CAM] + (vectors[CORNER_FAR_TOPLEFT] - vectors[CORNER_CAM]) * fgRatio;
+				CVector fr = vectors[CORNER_CAM] + (vectors[CORNER_FAR_TOPRIGHT] - vectors[CORNER_CAM]) * fgRatio;
+				poly[0].x = CWorld::GetSectorX(vectors[CORNER_CAM].x);
+				poly[0].y = CWorld::GetSectorY(vectors[CORNER_CAM].y);
+				poly[1].x = CWorld::GetSectorX(fl.x);
+				poly[1].y = CWorld::GetSectorY(fl.y);
+				poly[2].x = CWorld::GetSectorX(fr.x);
+				poly[2].y = CWorld::GetSectorY(fr.y);
+#else
 				poly[0].x = CWorld::GetSectorX(vectors[CORNER_CAM].x);
 				poly[0].y = CWorld::GetSectorY(vectors[CORNER_CAM].y);
 				poly[1].x = CWorld::GetSectorX(vectors[CORNER_FAR_TOPLEFT].x);
 				poly[1].y = CWorld::GetSectorY(vectors[CORNER_FAR_TOPLEFT].y);
 				poly[2].x = CWorld::GetSectorX(vectors[CORNER_FAR_TOPRIGHT].x);
 				poly[2].y = CWorld::GetSectorY(vectors[CORNER_FAR_TOPRIGHT].y);
+#endif
 				ScanSectorPoly(poly, 3, ScanSectorList);
 			}
 			
@@ -1203,6 +1645,9 @@ CRenderer::RequestObjectsInFrustum(void)
 {
 	float f = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera);
 	RwV2d vw = *RwCameraGetViewWindow(TheCamera.m_pRwCamera);
+#ifdef PSP
+	s_pspProjPixelScale = vw.y > 0.01f ? (136.0f / vw.y) : 260.0f;
+#endif
 	CVector vectors[9];
 	RwMatrix *cammatrix;
 	RwV2d poly[3];
@@ -1513,23 +1958,37 @@ CRenderer::ScanBigBuildingList(CPtrList &list)
 
 	int f = CTimer::GetFrameCounter() & 3;
 #ifdef PSP
-	// most of the island's low detail models are far beyond the far clip:
-	// reject those with a cheap 2D distance check
-	float rejectDist = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera) + 300.0f;
-	float rejectSq = rejectDist*rejectDist;
+	// most of the island's low detail models are beyond lod_draw_dist:
+	// reject streamed ones with a cheap 2D distance check that includes
+	// bounding radius; keep non-streamed island LODs (e.g. IslandLOD*)
+	// and ignoreDrawDist entities intact for frustum testing
+	float camFar = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera);
+	float rejectDist = Min(camFar, pspActiveLodDist + 12.0f);
+	float rejectDistSq = rejectDist * rejectDist;
 	float cx = ms_vecCameraPosition.x, cy = ms_vecCameraPosition.y;
 #endif
 	for(node = list.first; node; node = node->next){
 		ent = (CEntity*)node->item;
 #ifdef PSP
-		{
+		if(ent->bStreamBIGBuilding){
 			const CVector &p = ent->GetPosition();
 			float dx = p.x - cx, dy = p.y - cy;
-			if(dx*dx + dy*dy > rejectSq){
-				if(ent->m_rwObject)
-					ent->DeleteRwObject();
-				ent->bOffscreen = true;
-				continue;
+			float d2 = dx*dx + dy*dy;
+			if(d2 > rejectDistSq){
+				CBaseModelInfo *mi = CModelInfo::GetModelInfo(ent->GetModelIndex());
+				if(mi == nil)
+					return;
+				bool keepIslandLod = (pspDynHorizonT > 0.35f) && mi->IsSimple() && ((CSimpleModelInfo*)mi)->m_ignoreDrawDist;
+				if(!keepIslandLod){
+					CColModel *col = mi->GetColModel();
+					float r = rejectDist + (col ? col->boundingSphere.radius : 0.0f);
+					if(d2 > r*r){
+						if(ent->m_rwObject)
+							ent->DeleteRwObject();
+						ent->bOffscreen = true;
+						continue;
+					}
+				}
 			}
 		}
 #endif

@@ -224,7 +224,12 @@ CEntity::GetBoundRect(void)
 CVector
 CEntity::GetBoundCentre(void)
 {
-	return GetMatrix() * CModelInfo::GetColModel(m_modelIndex)->boundingSphere.center;
+	const CVector &c = CModelInfo::GetColModel(m_modelIndex)->boundingSphere.center;
+#ifdef PSP
+	if(c.x == 0.0f && c.y == 0.0f && c.z == 0.0f)
+		return GetPosition();
+#endif
+	return GetMatrix() * c;
 }
 
 #ifdef GTA_PS2
@@ -237,7 +242,14 @@ CEntity::GetBoundCentre(CVuVector &out)
 void
 CEntity::GetBoundCentre(CVector &out)
 {
-	out = GetMatrix() * CModelInfo::GetColModel(m_modelIndex)->boundingSphere.center;
+	const CVector &c = CModelInfo::GetColModel(m_modelIndex)->boundingSphere.center;
+#ifdef PSP
+	if(c.x == 0.0f && c.y == 0.0f && c.z == 0.0f){
+		out = GetPosition();
+		return;
+	}
+#endif
+	out = GetMatrix() * c;
 }
 #endif
 
@@ -321,9 +333,25 @@ CEntity::PreRender(void)
 	switch(m_type){
 	case ENTITY_TYPE_BUILDING:
 		if(IsTreeModel(GetModelIndex())){
+#ifdef PSP
+			const CVector &pos = GetPosition();
+			const CVector &cam = TheCamera.GetPosition();
+			float dx = cam.x - pos.x, dy = cam.y - pos.y;
+			float distSq = dx*dx + dy*dy;
+			float curMin = CObject::fDistToNearestTree < 75.0f ? CObject::fDistToNearestTree : 75.0f;
+			if(distSq < curMin * curMin)
+				CObject::fDistToNearestTree = Sqrt(distSq);
+			if(distSq < 60.0f * 60.0f){
+				uint32 phase = CTimer::GetFrameCounter() + (uint32)m_randomSeed;
+				if(distSq < 25.0f * 25.0f ||
+				   (distSq < 42.0f * 42.0f ? (phase & 1u) == 0u : (phase & 3u) == 0u))
+					ModifyMatrixForTreeInWind();
+			}
+#else
 			float dist = (TheCamera.GetPosition() - GetPosition()).Magnitude2D();
 			CObject::fDistToNearestTree = Min(CObject::fDistToNearestTree, dist);
 			ModifyMatrixForTreeInWind();
+#endif
 		}
 		break;
 	case ENTITY_TYPE_OBJECT:
@@ -661,16 +689,22 @@ CEntity::ModifyMatrixForTreeInWind(void)
 	if(CTimer::GetIsPaused())
 		return;
 
+#ifdef PSP
+	RwMatrix *rwm = GetMatrix().m_attachment;
+	if(rwm == nil)
+		return;
+#else
 	CMatrix mat(GetMatrix().m_attachment);
+#endif
 
-	if(CWeather::Wind >= 0.5){
+	if(CWeather::Wind >= 0.5f){
 		t = m_randomSeed + 8*CTimer::GetTimeInMilliseconds();
 		f = (t & 0xFFF)/(float)0x1000;
 		flutter = f * WindTabel[(t>>12)+1 & 0xF] +
 			(1.0f - f) * WindTabel[(t>>12) & 0xF] +
 			1.0f;
 		strength = -0.015f*CWeather::Wind;
-	}else if(CWeather::Wind >= 0.2){
+	}else if(CWeather::Wind >= 0.2f){
 		t = (uintptr)this + CTimer::GetTimeInMilliseconds();
 		f = (t & 0xFFF)/(float)0x1000;
 		flutter = Sin(f * 6.28f);
@@ -682,6 +716,29 @@ CEntity::ModifyMatrixForTreeInWind(void)
 		strength = -0.005f;
 	}
 
+#ifdef PSP
+	float upX = strength * flutter;
+	if(IsPalmTreeModel(GetModelIndex()))
+		upX += -0.07f*CWeather::Wind;
+	float upY = upX;
+
+	if(CWindModifiers::Number > 0)
+		CWindModifiers::FindWindModifier(GetPosition(), &upX, &upY);
+
+	rwm->at.x = upX;
+	rwm->at.y = upY;
+	RwMatrixUpdate(rwm);
+	RwFrame *frame = m_rwObject ? (RwFrame*)rwObjectGetParent(m_rwObject) : nil;
+	if(frame && frame->getParent() == nil && frame->child == nil && rwm == &frame->matrix &&
+	   (frame->object.privateFlags & rw::Frame::HIERARCHYSYNC) == 0){
+		// Sync standalone tree LTM in place without dirty-list insertion or matrix copies.
+		frame->ltm.at.x = upX;
+		frame->ltm.at.y = upY;
+		RwMatrixUpdate(&frame->ltm);
+	}else{
+		UpdateRwFrame();
+	}
+#else
 	mat.GetUp().x = strength * flutter;
 	if(IsPalmTreeModel(GetModelIndex()))
 		mat.GetUp().x += -0.07f*CWeather::Wind;
@@ -691,6 +748,7 @@ CEntity::ModifyMatrixForTreeInWind(void)
 
 	mat.UpdateRW();
 	UpdateRwFrame();
+#endif
 }
 
 float BannerWindTabel[] = {

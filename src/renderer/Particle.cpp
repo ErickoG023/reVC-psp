@@ -912,6 +912,11 @@ CParticle *CParticle::AddParticle(tParticleType type, CVector const &vecPos, CVe
 	// heat haze needs a screen effect the PSP version doesn't have (see CMBlur::AddRenderFx)
 	if ( type == PARTICLE_HEATHAZE || type == PARTICLE_HEATHAZE_IN_DIST )
 		return nil;
+	// Suppress ambient wind-blown paper/leaf/bird clutter particles on PSP
+	if ( type == PARTICLE_FLYERS || type == PARTICLE_TREE_LEAVES ||
+	     type == PARTICLE_BIRD_FRONT || type == PARTICLE_BEASTIE ||
+	     type == PARTICLE_SHIP_SIDE )
+		return nil;
 	// reduced particles: only every other one gets created
 	if ( !pspTune.particles )
 	{
@@ -1163,12 +1168,12 @@ void CParticle::Update()
 
 	CRGBA color(0, 0, 0, 0);
 	
-	float fFricDeccel50 = pow(0.50f, CTimer::GetTimeStep());
-	float fFricDeccel80 = pow(0.80f, CTimer::GetTimeStep());
-	float fFricDeccel90 = pow(0.90f, CTimer::GetTimeStep());
-	float fFricDeccel95 = pow(0.95f, CTimer::GetTimeStep());
-	float fFricDeccel96 = pow(0.96f, CTimer::GetTimeStep());
-	float fFricDeccel99 = pow(0.99f, CTimer::GetTimeStep());
+	float fFricDeccel50 = powf(0.50f, CTimer::GetTimeStep());
+	float fFricDeccel80 = powf(0.80f, CTimer::GetTimeStep());
+	float fFricDeccel90 = powf(0.90f, CTimer::GetTimeStep());
+	float fFricDeccel95 = powf(0.95f, CTimer::GetTimeStep());
+	float fFricDeccel96 = powf(0.96f, CTimer::GetTimeStep());
+	float fFricDeccel99 = powf(0.99f, CTimer::GetTimeStep());
 	
 	CParticleObject::UpdateAll();
 	

@@ -31,6 +31,9 @@ public:
 	uint16  m_ignoreDrawDist   : 1;
 	uint16  m_isCodeGlass      : 1;
 	uint16  m_isArtistGlass    : 1;
+#ifdef PSP
+	uint8   m_pspVegClass;	// 0=uncached, 1=normal, 2=cull clutter, 3=tall veg (50m)
+#endif
 
 	CSimpleModelInfo(void) : CBaseModelInfo(MITYPE_SIMPLE) {}
 	CSimpleModelInfo(ModelInfoType id) : CBaseModelInfo(id) {}
@@ -59,6 +62,13 @@ public:
 	void SetRelatedModel(CSimpleModelInfo *m){
 		m_atomics[2] = (RpAtomic*)m; }
 };
+
+#ifdef PSP
+// Cached PSP vegetation/clutter classification (computed once per model):
+//   1 = normal, 2 = strip ground clutter, 3 = tall tree/palm
+uint8 PspGetVegClass(CSimpleModelInfo *mi);
+float PspGetFadeDistance(CSimpleModelInfo *mi);
+#endif
 //static_assert(sizeof(CSimpleModelInfo) == 0x4C, "CSimpleModelInfo: error");
 
 #endif // __GTA_SIMPLEMODELINFO_H__

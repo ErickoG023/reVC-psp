@@ -5,6 +5,9 @@
 #include "Streaming.h"
 #include "RwHelper.h"
 #include "TxdStore.h"
+#ifdef PSP
+#include <ctype.h>
+#endif
 
 CPool<TxdDef,TxdDef> *CTxdStore::ms_pTxdPool;
 RwTexDictionary *CTxdStore::ms_pStoredTxd;
@@ -123,13 +126,58 @@ CTxdStore::RemoveRefWithoutDelete(int slot)
 	GetSlot(slot)->refCount--;
 }
 
+#ifdef PSP
+static bool
+pspStartsWithIC(const char *s, const char *prefix)
+{
+	while(*prefix){
+		if(tolower((unsigned char)*s) != tolower((unsigned char)*prefix))
+			return false;
+		s++;
+		prefix++;
+	}
+	return true;
+}
+
+static bool
+pspIsFullResUiTxd(const char *pathOrName)
+{
+	if(pathOrName == nil || *pathOrName == '\0')
+		return false;
+	const char *base = pathOrName;
+	for(const char *p = pathOrName; *p; p++){
+		if(*p == '/' || *p == '\\')
+			base = p + 1;
+	}
+	// Keep HUD, fonts, pager, frontend menu, and particle TXDs at full 512 px;
+	// restore upstream 0df9811 clamping/compression on loadsc*/splash* loading screens.
+	return pspStartsWithIC(base, "font") ||
+	       pspStartsWithIC(base, "pager") ||
+	       pspStartsWithIC(base, "fronten") ||
+	       pspStartsWithIC(base, "hud") ||
+	       pspStartsWithIC(base, "particle");
+}
+#endif
+
 bool
 CTxdStore::LoadTxd(int slot, RwStream *stream)
 {
 	TxdDef *def = GetSlot(slot);
 
 	if(RwStreamFindChunk(stream, rwID_TEXDICTIONARY, nil, nil)){
+#ifdef PSP
+		int32 prevMax = rw::psp::maxTextureSize;
+		rw::bool32 prevNoMip = rw::psp::disableMipGen;
+		if(pspIsFullResUiTxd(def->name)){
+			rw::psp::maxTextureSize = 512;
+			rw::psp::disableMipGen = 1;
+		}
 		def->texDict = RwTexDictionaryGtaStreamRead(stream);
+		rw::psp::maxTextureSize = prevMax;
+		rw::psp::disableMipGen = prevNoMip;
+#else
+		def->texDict = RwTexDictionaryGtaStreamRead(stream);
+#endif
 		return def->texDict != nil;
 	}
 	printf("Failed to load TXD\n");
@@ -149,7 +197,19 @@ CTxdStore::LoadTxd(int slot, const char *filename)
 	do
 		stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, filename);
 	while(stream == nil);
+#ifdef PSP
+	int32 prevMax = rw::psp::maxTextureSize;
+	rw::bool32 prevNoMip = rw::psp::disableMipGen;
+	if(pspIsFullResUiTxd(filename)){
+		rw::psp::maxTextureSize = 512;
+		rw::psp::disableMipGen = 1;
+	}
 	ret = LoadTxd(slot, stream);
+	rw::psp::maxTextureSize = prevMax;
+	rw::psp::disableMipGen = prevNoMip;
+#else
+	ret = LoadTxd(slot, stream);
+#endif
 	RwStreamClose(stream, nil);
 	return ret;
 }

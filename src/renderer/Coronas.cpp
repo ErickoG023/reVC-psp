@@ -17,6 +17,9 @@
 #include "Shadows.h"
 #include "Clock.h"
 #include "Bridge.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 struct FlareDef
 {
@@ -140,6 +143,23 @@ CCoronas::RegisterCorona(uint32 id, uint8 red, uint8 green, uint8 blue, uint8 al
 {
 	int i;
 
+#ifdef PSP
+	// Project2DFX-style distant night lights: allow LOD_* skyline, hotel neons,
+	// and streetlight coronas out to the 310 m LOD horizon (LOS raycasts stay
+	// disabled past 85 m so distant coronas cost near-zero CPU).
+	if(id != SUN_CORE && id != SUN_CORONA){
+		float maxDist = Min(pspActiveLodDist, 550.0f);
+		if(maxDist < 120.0f)
+			maxDist = 120.0f;
+		float boosted = drawDist * 1.8f;
+		if(boosted > maxDist)
+			boosted = maxDist;
+		if(boosted > drawDist)
+			drawDist = boosted;
+		else if(drawDist > maxDist)
+			drawDist = maxDist;
+	}
+#endif
 	if(sq(drawDist) < (TheCamera.GetPosition() - coors).MagnitudeSqr2D())
 		return;
 
@@ -171,6 +191,7 @@ CCoronas::RegisterCorona(uint32 id, uint8 red, uint8 green, uint8 blue, uint8 al
 		aCoronas[i].renderReflection = false;
 		aCoronas[i].lastLOScheck = 0;
 		aCoronas[i].sightClear = false;
+		aCoronas[i].losBlocked = false;
 		aCoronas[i].hasValue[0] = false;
 		aCoronas[i].hasValue[1] = false;
 		aCoronas[i].hasValue[2] = false;
@@ -223,6 +244,20 @@ CCoronas::UpdateCoronaCoors(uint32 id, const CVector &coors, float drawDist, flo
 {
 	int i;
 
+#ifdef PSP
+	if(id != SUN_CORE && id != SUN_CORONA){
+		float maxDist = Min(pspActiveLodDist, 550.0f);
+		if(maxDist < 120.0f)
+			maxDist = 120.0f;
+		float boosted = drawDist * 1.8f;
+		if(boosted > maxDist)
+			boosted = maxDist;
+		if(boosted > drawDist)
+			drawDist = boosted;
+		else if(drawDist > maxDist)
+			drawDist = maxDist;
+	}
+#endif
 	if(sq(drawDist) < (TheCamera.GetPosition() - coors).MagnitudeSqr2D())
 		return;
 
@@ -261,20 +296,34 @@ CCoronas::Render(void)
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
+#ifdef PSP
+	// Disable GU_FOG while drawing coronas so distant streetlights and hotel
+	// neons glow vibrantly through the night air instead of washing out in fog.
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
+#endif
 
+	bool anyStreaks = false;
 	for(i = 0; i < NUMCORONAS; i++){
-		for(j = 5; j > 0; j--){
-			aCoronas[i].prevX[j] = aCoronas[i].prevX[j-1];
-			aCoronas[i].prevY[j] = aCoronas[i].prevY[j-1];
-			aCoronas[i].prevRed[j] = aCoronas[i].prevRed[j-1];
-			aCoronas[i].prevGreen[j] = aCoronas[i].prevGreen[j-1];
-			aCoronas[i].prevBlue[j] = aCoronas[i].prevBlue[j-1];
-			aCoronas[i].hasValue[j] = aCoronas[i].hasValue[j-1];
+		if(aCoronas[i].id == 0){
+			aCoronas[i].hasValue[0] = false;
+			continue;
 		}
-		aCoronas[i].hasValue[0] = false;
 
-		if(aCoronas[i].id == 0 ||
-		   aCoronas[i].fadeAlpha == 0 && aCoronas[i].alpha == 0)
+		bool trackStreak = aCoronas[i].drawStreak != 0;
+		if(trackStreak){
+			anyStreaks = true;
+			for(j = 5; j > 0; j--){
+				aCoronas[i].prevX[j] = aCoronas[i].prevX[j-1];
+				aCoronas[i].prevY[j] = aCoronas[i].prevY[j-1];
+				aCoronas[i].prevRed[j] = aCoronas[i].prevRed[j-1];
+				aCoronas[i].prevGreen[j] = aCoronas[i].prevGreen[j-1];
+				aCoronas[i].prevBlue[j] = aCoronas[i].prevBlue[j-1];
+				aCoronas[i].hasValue[j] = aCoronas[i].hasValue[j-1];
+			}
+			aCoronas[i].hasValue[0] = false;
+		}
+
+		if(aCoronas[i].fadeAlpha == 0 && aCoronas[i].alpha == 0)
 			continue;
 
 		CVector spriteCoors;
@@ -289,7 +338,11 @@ CCoronas::Render(void)
 			   spriteCoors.x > screenw || spriteCoors.y > screenh){
 				aCoronas[i].offScreen = true;
 				aCoronas[i].sightClear = false;
-			}else{
+			}else if(trackStreak
+#ifdef PSP
+			         && spriteCoors.z < 85.0f
+#endif
+			        ){
 				if(CTimer::GetTimeInMilliseconds() > aCoronas[i].lastLOScheck + 2000){
 					aCoronas[i].lastLOScheck = CTimer::GetTimeInMilliseconds();
 					aCoronas[i].sightClear = CWorld::GetIsLineOfSightClear(
@@ -321,6 +374,10 @@ CCoronas::Render(void)
 				float fadeDistance = aCoronas[i].drawDist / 2.0f;
 				float distanceFade = spriteCoors.z < fadeDistance ? 1.0f : 1.0f - (spriteCoors.z - fadeDistance)/fadeDistance;
 				int totalFade = aCoronas[i].fadeAlpha * distanceFade;
+#ifdef PSP
+				if(totalFade < 8 && aCoronas[i].id != SUN_CORE && aCoronas[i].id != SUN_CORONA)
+					continue;
+#endif
 
 				if(aCoronas[i].LOScheck)
 					RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
@@ -352,10 +409,22 @@ CCoronas::Render(void)
 							recipz,
 							255);
 					}else{
+						float cw = spritew * aCoronas[i].size * fogscale;
+						float ch = spriteh * aCoronas[i].size * fogscale;
+#ifdef PSP
+						// Enforce a subtle minimum screen radius on distant lights so
+						// streetlights & hotel neons preserve saturated colour halos
+						// instead of collapsing into 1-pixel white specks.
+						if(aCoronas[i].id != SUN_CORE && aCoronas[i].id != SUN_CORONA){
+							float minPx = 2.2f * (0.4f + 0.6f * distanceFade);
+							if(cw < minPx) cw = minPx;
+							if(ch < minPx) ch = minPx;
+						}
+#endif
 						CSprite::RenderOneXLUSprite_Rotate_Aspect(
 							spriteCoors.x, spriteCoors.y, spriteCoors.z,
-							spritew * aCoronas[i].size * fogscale,
-							spriteh * aCoronas[i].size * fogscale,
+							cw,
+							ch,
 							CCoronas::aCoronas[i].red / fogscale,
 							CCoronas::aCoronas[i].green / fogscale,
 							CCoronas::aCoronas[i].blue / fogscale,
@@ -395,48 +464,53 @@ CCoronas::Render(void)
 		}
 	}
 
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
-	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
-
 	// streaks
-	for(i = 0; i < NUMCORONAS; i++){
-		if(aCoronas[i].id == 0 || !aCoronas[i].drawStreak)
-			continue;
+	if(anyStreaks){
+		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
+		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
 
-		for(j = 0; j < 5; j++){
-			if(!aCoronas[i].hasValue[j] || !aCoronas[i].hasValue[j+1])
+		for(i = 0; i < NUMCORONAS; i++){
+			if(aCoronas[i].id == 0 || !aCoronas[i].drawStreak)
 				continue;
 
-			int alpha1 = (float)(6 - j) / 6 * 128;
-			int alpha2 = (float)(6 - (j+1)) / 6 * 128;
+			for(j = 0; j < 5; j++){
+				if(!aCoronas[i].hasValue[j] || !aCoronas[i].hasValue[j+1])
+					continue;
 
-			RwIm2DVertexSetScreenX(&vertexbufferX[0], aCoronas[i].prevX[j]);
-			RwIm2DVertexSetScreenY(&vertexbufferX[0], aCoronas[i].prevY[j]);
-			RwIm2DVertexSetIntRGBA(&vertexbufferX[0], aCoronas[i].prevRed[j] * alpha1 / 256, aCoronas[i].prevGreen[j] * alpha1 / 256, aCoronas[i].prevBlue[j] * alpha1 / 256, 255);
-			RwIm2DVertexSetScreenX(&vertexbufferX[1], aCoronas[i].prevX[j+1]);
-			RwIm2DVertexSetScreenY(&vertexbufferX[1], aCoronas[i].prevY[j+1]);
-			RwIm2DVertexSetIntRGBA(&vertexbufferX[1], aCoronas[i].prevRed[j+1] * alpha2 / 256, aCoronas[i].prevGreen[j+1] * alpha2 / 256, aCoronas[i].prevBlue[j+1] * alpha2 / 256, 255);
+				int alpha1 = (float)(6 - j) / 6 * 128;
+				int alpha2 = (float)(6 - (j+1)) / 6 * 128;
+
+				RwIm2DVertexSetScreenX(&vertexbufferX[0], aCoronas[i].prevX[j]);
+				RwIm2DVertexSetScreenY(&vertexbufferX[0], aCoronas[i].prevY[j]);
+				RwIm2DVertexSetIntRGBA(&vertexbufferX[0], aCoronas[i].prevRed[j] * alpha1 / 256, aCoronas[i].prevGreen[j] * alpha1 / 256, aCoronas[i].prevBlue[j] * alpha1 / 256, 255);
+				RwIm2DVertexSetScreenX(&vertexbufferX[1], aCoronas[i].prevX[j+1]);
+				RwIm2DVertexSetScreenY(&vertexbufferX[1], aCoronas[i].prevY[j+1]);
+				RwIm2DVertexSetIntRGBA(&vertexbufferX[1], aCoronas[i].prevRed[j+1] * alpha2 / 256, aCoronas[i].prevGreen[j+1] * alpha2 / 256, aCoronas[i].prevBlue[j+1] * alpha2 / 256, 255);
 
 #ifdef FIX_BUGS
-			RwIm2DVertexSetScreenZ(&vertexbufferX[0], RwIm2DGetNearScreenZ());
-			RwIm2DVertexSetCameraZ(&vertexbufferX[0], RwCameraGetNearClipPlane(Scene.camera));
-			RwIm2DVertexSetRecipCameraZ(&vertexbufferX[0], 1.0f/RwCameraGetNearClipPlane(Scene.camera));
-			RwIm2DVertexSetScreenZ(&vertexbufferX[1], RwIm2DGetNearScreenZ());
-			RwIm2DVertexSetCameraZ(&vertexbufferX[1], RwCameraGetNearClipPlane(Scene.camera));
-			RwIm2DVertexSetRecipCameraZ(&vertexbufferX[1], 1.0f/RwCameraGetNearClipPlane(Scene.camera));
+				RwIm2DVertexSetScreenZ(&vertexbufferX[0], RwIm2DGetNearScreenZ());
+				RwIm2DVertexSetCameraZ(&vertexbufferX[0], RwCameraGetNearClipPlane(Scene.camera));
+				RwIm2DVertexSetRecipCameraZ(&vertexbufferX[0], 1.0f/RwCameraGetNearClipPlane(Scene.camera));
+				RwIm2DVertexSetScreenZ(&vertexbufferX[1], RwIm2DGetNearScreenZ());
+				RwIm2DVertexSetCameraZ(&vertexbufferX[1], RwCameraGetNearClipPlane(Scene.camera));
+				RwIm2DVertexSetRecipCameraZ(&vertexbufferX[1], 1.0f/RwCameraGetNearClipPlane(Scene.camera));
 #endif
 
-			RwIm2DRenderLine(vertexbufferX, 2, 0, 1);
+				RwIm2DRenderLine(vertexbufferX, 2, 0, 1);
+			}
 		}
 	}
 
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
+#ifdef PSP
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)TRUE);
+#endif
 
 	POP_RENDERGROUP();
 }
@@ -469,6 +543,11 @@ CCoronas::RenderReflections(void)
 			   aCoronas[i].fadeAlpha == 0 && aCoronas[i].alpha == 0 ||
 			   aCoronas[i].reflection == 0)
 				continue;
+#ifdef PSP
+			if(aCoronas[i].offScreen ||
+			   (TheCamera.GetPosition() - aCoronas[i].coors).MagnitudeSqr2D() > SQR(60.0f))
+				continue;
+#endif
 
 			// check if we want a reflection on this corona
 			if(aCoronas[i].renderReflection){
@@ -502,7 +581,7 @@ CCoronas::RenderReflections(void)
 						distanceFade = Clamp(distanceFade, 0.0f, 1.0f);
 						float recipz = 1.0f/RwCameraGetNearClipPlane(Scene.camera);
 						float heightFade = (20.0f - aCoronas[i].heightAboveRoad)/20.0f;
-						int intensity = distanceFade*heightFade * 230.0 * CWeather::WetRoads;
+						int intensity = distanceFade*heightFade * 230.0f * CWeather::WetRoads;
 
 						CSprite::RenderBufferedOneXLUSprite(
 #ifdef FIX_BUGS
@@ -713,15 +792,25 @@ CRegisteredCorona::Update(void)
 	if(LOScheck){
 		if(CCoronas::SunBlockedByClouds && id == CCoronas::SUN_CORONA)
 			blocked = true;
-		else{
-			if(((CTimer::GetFrameCounter() + (uint32)((uintptr)this / sizeof(CRegisteredCorona))) & 3) == 0 || firstUpdate){
+		else if(!offScreen){
+			bool isSun = (id == CCoronas::SUN_CORONA || id == CCoronas::SUN_CORE);
+			uint32 mask = isSun ? 3u : 7u;
+			if(((CTimer::GetFrameCounter() + (uint32)((uintptr)this / sizeof(CRegisteredCorona))) & mask) == 0 || firstUpdate){
 				CVector cam = TheCamera.GetPosition();
 				CVector from = coors;
 				CVector d = from - cam;
-				float len = d.Magnitude();
-				if(len > 300.0f)
-					from = cam + d*(300.0f/len);
-				losBlocked = !CWorld::GetIsLineOfSightClear(from, cam, true, false, false, false, false, false);
+				float lenSq = d.MagnitudeSqr();
+				if(!isSun && lenSq > SQR(85.0f)){
+					// Distant streetlights/building coronas rely on Z-test & distance fade
+					// rather than burning CPU raycasts across map sectors.
+					losBlocked = false;
+				}else{
+					float len = Sqrt(lenSq);
+					float maxLosDist = isSun ? 300.0f : Min(85.0f, drawDist);
+					if(len > maxLosDist && len > 0.001f)
+						from = cam + d*(maxLosDist/len);
+					losBlocked = !CWorld::GetIsLineOfSightClear(from, cam, true, false, false, false, false, false);
+				}
 			}
 			blocked = losBlocked;
 		}
@@ -900,10 +989,17 @@ CEntity::ProcessLightsForEntity(void)
 					effect->light.flags&LIGHTFLAG_LOSCHECK, CCoronas::STREAK_OFF, 0.0f,
 					!!(effect->light.flags&LIGHTFLAG_LONG_DIST));
 
-			// Pointlight
+			// Pointlight & light shadow (skip beyond 55 m on PSP so distant 2dfx
+			// entities only emit near-zero-cost glowing coronas)
+			bool nearForLightFx;
+#ifdef PSP
+			nearForLightFx = (pos - TheCamera.GetPosition()).MagnitudeSqr2D() <= SQR(55.0f);
+#else
+			nearForLightFx = true;
+#endif
 			bool alreadyProcessedFog;
 			alreadyProcessedFog = false;
-			if(effect->light.range != 0.0f && lightOn){
+			if(nearForLightFx && effect->light.range != 0.0f && lightOn){
 				if(effect->col.r == 0 && effect->col.g == 0 && effect->col.b == 0){
 					CPointLights::AddLight(CPointLights::LIGHT_POINT,
 						pos, CVector(0.0f, 0.0f, 0.0f),
@@ -923,7 +1019,7 @@ CEntity::ProcessLightsForEntity(void)
 				}
 			}
 
-			if(!alreadyProcessedFog){
+			if(nearForLightFx && !alreadyProcessedFog){
 				if(effect->light.flags & LIGHTFLAG_FOG_ALWAYS){
 					CPointLights::AddLight(CPointLights::LIGHT_FOGONLY_ALWAYS,
 						pos, CVector(0.0f, 0.0f, 0.0f),
@@ -940,7 +1036,7 @@ CEntity::ProcessLightsForEntity(void)
 			}
 
 			// Light shadow
-			if(effect->light.shadowSize != 0.0f){
+			if(nearForLightFx && effect->light.shadowSize != 0.0f){
 				if(lightOn){
 					CShadows::StoreStaticShadow((uintptr)this + i, SHADOWTYPE_ADDITIVE,
 						effect->light.shadow, &pos,

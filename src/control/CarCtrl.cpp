@@ -80,11 +80,22 @@
 #define DISTANCE_BETWEEN_CAR_AND_DEAD_PED (6.0f)
 #define PROBABILITY_OF_PASSENGER_IN_VEHICLE (0.125f)
 
+#ifdef PSP
+// Lively Vice City traffic annulus aligned with dynamic pspActiveVehDist (68-105 m):
+// forward spawn ring [72 m, 115 m] with +20 m despawn margin so newly generated cars
+// reliably enter the player's view without premature culling.
+#define ONSCREEN_DESPAWN_RANGE (115.0f)
+#define MINIMAL_DISTANCE_TO_SPAWN_ONSCREEN (72.0f)
+#define REQUEST_ONSCREEN_DISTANCE ((ONSCREEN_DESPAWN_RANGE + MINIMAL_DISTANCE_TO_SPAWN_ONSCREEN) / 2)
+#define OFFSCREEN_DESPAWN_RANGE (48.0f)
+#define EXTENDED_RANGE_DESPAWN_MULTIPLIER (1.35f)
+#else
 #define ONSCREEN_DESPAWN_RANGE (120.0f)
 #define MINIMAL_DISTANCE_TO_SPAWN_ONSCREEN (100.0f)
 #define REQUEST_ONSCREEN_DISTANCE ((ONSCREEN_DESPAWN_RANGE + MINIMAL_DISTANCE_TO_SPAWN_ONSCREEN) / 2)
 #define OFFSCREEN_DESPAWN_RANGE (40.0f)
 #define EXTENDED_RANGE_DESPAWN_MULTIPLIER (1.5f)
+#endif
 
 bool CCarCtrl::bMadDriversCheat;
 int CCarCtrl::NumLawEnforcerCars;
@@ -112,6 +123,13 @@ int32 CCarCtrl::LoadedCarsArray[TOTAL_CUSTOM_CLASSES][MAX_CAR_MODELS_IN_ARRAY];
 CVehicle* apCarsToKeep[MAX_CARS_TO_KEEP];
 uint32 aCarsToKeepTime[MAX_CARS_TO_KEEP];
 
+#ifdef PSP
+static int32 s_pspCarFailBackoff = 0;
+static int32 s_pspCarConsecFails = 0;
+static float s_pspCarBackoffX = 0.0f;
+static float s_pspCarBackoffY = 0.0f;
+#endif
+
 void
 CCarCtrl::GenerateRandomCars()
 {
@@ -119,6 +137,28 @@ CCarCtrl::GenerateRandomCars()
 		CountDownToCarsAtStart = 2;
 		return;
 	}
+#ifdef PSP
+	if (s_pspCarFailBackoff > 0) {
+		CVector p = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
+		float dx = p.x - s_pspCarBackoffX;
+		float dy = p.y - s_pspCarBackoffY;
+		if (dx*dx + dy*dy > 625.0f) {
+			s_pspCarFailBackoff = 0;
+			s_pspCarConsecFails = 0;
+		} else {
+			s_pspCarFailBackoff--;
+		}
+	}
+	if (s_pspCarFailBackoff == 0 && NumRandomCars < 30){
+		if (CountDownToCarsAtStart == 0)
+			GenerateOneRandomCar();
+		else if (--CountDownToCarsAtStart == 0) {
+			for (int i = 0; i < 100 && s_pspCarFailBackoff == 0; i++)
+				GenerateOneRandomCar();
+			CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 20;
+		}
+	}
+#else
 	if (NumRandomCars < 30){
 		if (CountDownToCarsAtStart == 0)
 			GenerateOneRandomCar();
@@ -128,6 +168,7 @@ CCarCtrl::GenerateRandomCars()
 			CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 20;
 		}
 	}
+#endif
 	/* Approximately once per 4 seconds. */
 	if ((CTimer::GetTimeInMilliseconds() & 0xFFFFF000) != (CTimer::GetPreviousTimeInMilliseconds() & 0xFFFFF000))
 		GenerateEmergencyServicesCar();
@@ -299,8 +340,20 @@ CCarCtrl::GenerateOneRandomCar()
 	}
 	if (!ThePaths.GenerateCarCreationCoors(vecTargetPos.x, vecTargetPos.y, frontX, frontY,
 		preferredDistance, angleLimit, invertAngleLimitTest, &spawnPosition, &curNodeId, &nextNodeId,
-		&positionBetweenNodes, carClass == COPS && pWanted->GetWantedLevel() >= 1))
+		&positionBetweenNodes, carClass == COPS && pWanted->GetWantedLevel() >= 1)){
+#ifdef PSP
+		if (++s_pspCarConsecFails >= 3) {
+			s_pspCarFailBackoff = 15;
+			s_pspCarConsecFails = 0;
+			s_pspCarBackoffX = vecTargetPos.x;
+			s_pspCarBackoffY = vecTargetPos.y;
+		}
+#endif
 		return;
+	}
+#ifdef PSP
+	s_pspCarConsecFails = 0;
+#endif
 	CPathNode* pCurNode = &ThePaths.m_pathNodes[curNodeId];
 	CPathNode* pNextNode = &ThePaths.m_pathNodes[nextNodeId];
 	bool bBoatGenerated = false;
@@ -608,7 +661,11 @@ CCarCtrl::GenerateOneRandomCar()
 			delete pVehicle;
 			return;
 		}
+#ifdef PSP
+		if ((TheCamera.GetPosition() - pVehicle->GetPosition()).Magnitude2D() < (MINIMAL_DISTANCE_TO_SPAWN_ONSCREEN - 6.0f) * TheCamera.GenerationDistMultiplier || bTopDownCamera) {
+#else
 		if ((TheCamera.GetPosition() - pVehicle->GetPosition()).Magnitude2D() < 82.5f * TheCamera.GenerationDistMultiplier || bTopDownCamera) {
+#endif
 			delete pVehicle;
 			return;
 		}
@@ -970,7 +1027,11 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
 			return;
 		}
 		float distanceToPlayer = (pVehicle->GetPosition() - vecPlayerPos).Magnitude2D();
+#ifdef PSP
+		float threshold = OFFSCREEN_DESPAWN_RANGE * (0.72f + 0.28f * pspDynHorizonT);
+#else
 		float threshold = OFFSCREEN_DESPAWN_RANGE;
+#endif
 #ifndef EXTENDED_OFFSCREEN_DESPAWN_RANGE
 		if (pVehicle->GetIsOnScreen() ||
 			TheCamera.Cams[TheCamera.ActiveCam].LookingLeft ||
@@ -986,7 +1047,12 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
 			)
 #endif
 		{
+#ifdef PSP
+			float dynDespawn = Max(ONSCREEN_DESPAWN_RANGE * (0.82f + 0.18f * pspDynHorizonT), pspActiveVehDist + 20.0f);
+			threshold = dynDespawn * TheCamera.GenerationDistMultiplier;
+#else
 			threshold = ONSCREEN_DESPAWN_RANGE * TheCamera.GenerationDistMultiplier;
+#endif
 		}
 #ifndef EXTENDED_OFFSCREEN_DESPAWN_RANGE
 		if (TheCamera.GetForward().z < -0.9f)

@@ -82,6 +82,32 @@
 	#define ISLAND_LOADING_SELECTOR 
 #endif
 
+#ifdef PSP
+#include "psptune.h"
+static void PspFogPresetAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyFogPresetImmediate((int)after);
+}
+static void PspFpsLimitAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspTune.fpsTarget = (after == 1) ? 20 : 30;
+}
+static void PspFpsCounterAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspHudFpsVisible = after ? 1 : 0;
+	pspTune.showFps = pspHudFpsVisible;
+}
+#define PSP_DYNAMIC_FOG_TOGGLE \
+	MENUACTION_CFO_SELECT, "PSP_FGP", { new CCFOSelect((int8*)&pspFogPresetMenu, "Graphics", "FogPreset", pspFogPresetNames, 4, false, PspFogPresetAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_FPS", { new CCFOSelect((int8*)&pspFpsLimitMenu, "Graphics", "FpsLimit", pspFpsLimitNames, 2, false, PspFpsLimitAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_FPC", { new CCFOSelect((int8*)&pspFpsCounterMenu, "Graphics", "FpsCounter", off_on, 2, false, PspFpsCounterAfterChange) }, 0, 0, MENUALIGN_LEFT,
+#else
+#define PSP_DYNAMIC_FOG_TOGGLE
+#endif
+
 #ifdef EXTENDED_COLOURFILTER
 	#define POSTFX_SELECTORS \
 		MENUACTION_CFO_SELECT, "FED_CLF", { new CCFOSelect((int8*)&CPostFX::EffectSwitch, "Graphics", "ColourFilter", filterNames, ARRAY_SIZE(filterNames), false) }, 0, 0, MENUALIGN_LEFT, \
@@ -106,6 +132,8 @@ const char *filterNames[] = { "FEM_NON", "FEM_SIM", "FEM_NRM", "FEM_MOB" };
 const char *off_on[] = { "FEM_OFF", "FEM_ON" };
 #ifdef PSP
 const char *pspSniperAimNames[] = { "PSP_STD", "PSP_NRM" };
+const char *pspFogPresetNames[] = { "PSP_FGL", "PSP_FGM", "PSP_FGH", "PSP_FGD" };
+const char *pspFpsLimitNames[] = { "PSP_F30", "PSP_F20" };
 #endif
 
 void RestoreDefGraphics(int8 action) {
@@ -127,6 +155,15 @@ void RestoreDefGraphics(int8 action) {
 		        CStreaming::LoadAllRequestedModels(true);
 	    	} else
 	    		FrontEndMenuManager.m_PrefsIslandLoading = FrontEndMenuManager.ISLAND_LOADING_LOW;
+	#endif
+	#ifdef PSP
+		pspFogPresetMenu = 3;
+		pspApplyFogPresetImmediate(3);
+		pspFpsLimitMenu = 0;
+		pspTune.fpsTarget = 30;
+		pspFpsCounterMenu = 0;
+		pspHudFpsVisible = 0;
+		pspTune.showFps = 0;
 	#endif
 	#ifdef GRAPHICS_MENU_OPTIONS // otherwise Frontend will handle those
 		FrontEndMenuManager.m_PrefsFrameLimiter = true;
@@ -158,7 +195,11 @@ void RestoreDefDisplay(int8 action) {
 		FrontEndMenuManager.m_PrefsBrightness = 256;
 		FrontEndMenuManager.m_PrefsLOD = 1.2f;
 		CRenderer::ms_lodDistScale = 1.2f;
+#ifdef PSP
+		FrontEndMenuManager.m_PrefsShowSubtitles = true;
+#else
 		FrontEndMenuManager.m_PrefsShowSubtitles = false;
+#endif
 		FrontEndMenuManager.m_PrefsShowLegends = true;
 		FrontEndMenuManager.m_PrefsRadarMode = 0;
 		FrontEndMenuManager.m_PrefsShowHud = true;
@@ -456,6 +497,7 @@ CMenuScreenCustom aScreens[] = {
 		CUTSCENE_BORDERS_TOGGLE
 		FREE_CAM_TOGGLE
 		POSTFX_SELECTORS
+		PSP_DYNAMIC_FOG_TOGGLE
 		// re3.cpp inserts here pipeline selectors if neo/neo.txd exists and EXTENDED_PIPELINES defined
 		MENUACTION_RESTOREDEF,	"FET_DEF", {nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS}, 320, 0, MENUALIGN_CENTER,
 		MENUACTION_GOBACK,		"FEDS_TB", {nil, SAVESLOT_NONE, MENUPAGE_NONE}, 320, 0, MENUALIGN_CENTER,
@@ -666,19 +708,20 @@ CMenuScreenCustom aScreens[] = {
    },
 
 	// MENUPAGE_START_MENU = 29
-	{ "FEM_MM", MENUPAGE_DISABLED, nil, nil,
-#if defined(PSP)
+#ifdef PSP
+	{ "FEM_MM", MENUPAGE_DISABLED, new CCustomScreenLayout({40, 148, 36, false}), nil,
 		  // loads the newest save straight away (Frontend.cpp)
-		  MENUACTION_CHANGEMENU,	"PSP_RES",	{nil, SAVESLOT_NONE,	MENUPAGE_LOADING_IN_PROGRESS}, 320, 155, MENUALIGN_CENTER,
-		  MENUACTION_CHANGEMENU,	"FEP_STG",	{nil, SAVESLOT_NONE,	MENUPAGE_NEW_GAME}, 0, 0, MENUALIGN_CENTER,
+		  MENUACTION_CHANGEMENU,	"PSP_RES",	{nil, SAVESLOT_NONE,	MENUPAGE_LOADING_IN_PROGRESS}, 320, 148, MENUALIGN_CENTER,
+		  MENUACTION_CHANGEMENU,	"FEP_STG",	{nil, SAVESLOT_NONE,	MENUPAGE_NEW_GAME}, 320, 0, MENUALIGN_CENTER,
+		  MENUACTION_CHANGEMENU,	"FEP_OPT",	{nil, SAVESLOT_NONE,	MENUPAGE_OPTIONS}, 320, 0, MENUALIGN_CENTER,
+	},
 #else
+	{ "FEM_MM", MENUPAGE_DISABLED, nil, nil,
 		  MENUACTION_CHANGEMENU,	"FEP_STG",	{nil, SAVESLOT_NONE,	MENUPAGE_NEW_GAME}, 320, 170, MENUALIGN_CENTER,
-#endif
 		  MENUACTION_CHANGEMENU,	"FEP_OPT",	{nil, SAVESLOT_NONE,	MENUPAGE_OPTIONS}, 0, 0, MENUALIGN_CENTER,
-#ifndef PSP	// a PSP game is left with the HOME button only
 		  MENUACTION_CHANGEMENU,	"FEP_QUI",	{nil, SAVESLOT_NONE,	MENUPAGE_EXIT}, 0, 0, MENUALIGN_CENTER,
-#endif
    },
+#endif
 
 	// MENUPAGE_KEYBOARD_CONTROLS = 30
 	{ "FET_STI", MENUPAGE_CONTROLLER_PC, nil, nil,
@@ -697,6 +740,16 @@ CMenuScreenCustom aScreens[] = {
    },
 
 	// MENUPAGE_PAUSE_MENU = 32
+#ifdef PSP
+	{ "FET_PAU", MENUPAGE_DISABLED, new CCustomScreenLayout({40, 108, 32, false}), nil,
+		MENUACTION_RESUME,		"FEP_RES",	{nil, SAVESLOT_NONE, 0}, 320, 108, MENUALIGN_CENTER,
+		MENUACTION_CHANGEMENU,	"FEH_SGA",	{nil, SAVESLOT_NONE, MENUPAGE_NEW_GAME}, 320, 0, MENUALIGN_CENTER,
+		MENUACTION_CHANGEMENU,	"FEH_MAP",	{nil, SAVESLOT_NONE, MENUPAGE_MAP}, 320, 0, MENUALIGN_CENTER,
+		MENUACTION_CHANGEMENU,	"FEP_STA",	{nil, SAVESLOT_NONE, MENUPAGE_STATS}, 320, 0, MENUALIGN_CENTER,
+		MENUACTION_CHANGEMENU,	"FEH_BRI",	{nil, SAVESLOT_NONE, MENUPAGE_BRIEFS}, 320, 0, MENUALIGN_CENTER,
+		MENUACTION_CHANGEMENU,	"FET_OPT",	{nil, SAVESLOT_NONE, MENUPAGE_OPTIONS}, 320, 0, MENUALIGN_CENTER,
+	},
+#else
 	{ "FET_PAU", MENUPAGE_DISABLED, nil, nil,
 		MENUACTION_RESUME,		"FEP_RES",	{nil, SAVESLOT_NONE, 0}, 320, 120, MENUALIGN_CENTER,
 		MENUACTION_CHANGEMENU,	"FEH_SGA",	{nil, SAVESLOT_NONE, MENUPAGE_NEW_GAME}, 0, 0, MENUALIGN_CENTER,
@@ -704,10 +757,9 @@ CMenuScreenCustom aScreens[] = {
 		MENUACTION_CHANGEMENU,	"FEP_STA",	{nil, SAVESLOT_NONE, MENUPAGE_STATS}, 0, 0, MENUALIGN_CENTER,
 		MENUACTION_CHANGEMENU,	"FEH_BRI",	{nil, SAVESLOT_NONE, MENUPAGE_BRIEFS}, 0, 0, MENUALIGN_CENTER,
 		MENUACTION_CHANGEMENU,	"FET_OPT",	{nil, SAVESLOT_NONE, MENUPAGE_OPTIONS}, 0, 0, MENUALIGN_CENTER,
-#ifndef PSP	// a PSP game is left with the HOME button only
 		MENUACTION_CHANGEMENU,	"FEP_QUI",	{nil, SAVESLOT_NONE, MENUPAGE_EXIT}, 0, 0, MENUALIGN_CENTER,
-#endif
    },
+#endif
 
 	// MENUPAGE_NONE = 33
 	{ "", 0, nil, nil, },
@@ -810,6 +862,7 @@ CMenuScreenCustom aScreens[] = {
 #elif defined LEGACY_MENU_OPTIONS
 		MENUACTION_TRAILS,		"FED_TRA", { nil, SAVESLOT_NONE, MENUPAGE_GRAPHICS_SETTINGS }, 0, 0, MENUALIGN_LEFT,
 #endif
+		PSP_DYNAMIC_FOG_TOGGLE
 		// re3.cpp inserts here pipeline selectors if neo/neo.txd exists and EXTENDED_PIPELINES defined
 		MENUACTION_CFO_DYNAMIC,	"FET_DEF", { new CCFODynamic(nil, nil, nil, nil, RestoreDefGraphics) }, 320, 0, MENUALIGN_CENTER,
 		MENUACTION_GOBACK,		"FEDS_TB", {nil, SAVESLOT_NONE, MENUPAGE_NONE}, 320, 0, MENUALIGN_CENTER,

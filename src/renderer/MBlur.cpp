@@ -26,7 +26,11 @@
 RwRaster *CMBlur::pFrontBuffer;
 bool CMBlur::ms_bJustInitialised;
 bool CMBlur::ms_bScaledBlur;
+#ifdef PSP
+bool CMBlur::BlurOn = true;
+#else
 bool CMBlur::BlurOn;
+#endif
 float CMBlur::Drunkness;
 
 int32 CMBlur::pBufVertCount;
@@ -38,6 +42,15 @@ static RwImVertexIndex Index[6] = { 0, 1, 2, 0, 2, 3 };
 #ifndef LIBRW
 extern "C" D3DCAPS8 _RwD3D8DeviceCaps;
 #endif
+static inline uint32
+NextPow2Strict(uint32 v)
+{
+	uint32 p = 1;
+	while (p <= v)
+		p <<= 1;
+	return p;
+}
+
 RwBool
 CMBlur::MotionBlurOpen(RwCamera *cam)
 {
@@ -89,8 +102,8 @@ CMBlur::MotionBlurOpen(RwCamera *cam)
 		
 	if(BlurOn)
 	{
-		uint32 width  = Pow(2.0f, int32(log2(RwRasterGetWidth (RwCameraGetRaster(cam))))+1);
-		uint32 height = Pow(2.0f, int32(log2(RwRasterGetHeight(RwCameraGetRaster(cam))))+1);
+		uint32 width  = NextPow2Strict((uint32)RwRasterGetWidth (RwCameraGetRaster(cam)));
+		uint32 height = NextPow2Strict((uint32)RwRasterGetHeight(RwCameraGetRaster(cam)));
 		uint32 depth  = RwRasterGetDepth(RwCameraGetRaster(cam));
 		
 #ifndef LIBRW
@@ -280,8 +293,8 @@ CMBlur::CreateImmediateModeData(RwCamera *cam, RwRect *rect, RwIm2DVertex *verts
 			y2 -= HALFPX;
 		}
 
-		int32 width  = Pow(2.0f, int32(log2(RwRasterGetWidth (RwCameraGetRaster(cam))))+1);
-		int32 height = Pow(2.0f, int32(log2(RwRasterGetHeight(RwCameraGetRaster(cam))))+1);
+		int32 width  = (int32)NextPow2Strict((uint32)RwRasterGetWidth (RwCameraGetRaster(cam)));
+		int32 height = (int32)NextPow2Strict((uint32)RwRasterGetHeight(RwCameraGetRaster(cam)));
 		u1 = x1/width + u1Off;
 		v1 = y1/height + v1Off;
 		u2 = x2/width + u2Off;
@@ -415,11 +428,15 @@ CMBlur::Ps2ColourFilter(RwCamera *cam, int r, int g, int b, bool exact)
 	sr += (r - sr)*0.1f; sg += (g - sg)*0.1f; sb += (b - sb)*0.1f;
 	float gr = Ps2FilterGain(sr/255.0f), gg = Ps2FilterGain(sg/255.0f), gb = Ps2FilterGain(sb/255.0f);
 	if(!exact){
-		// "VCS": the same brightness, half the tint (keeps the sky blue)
+		// "VCS": balanced nostalgic colour grade without crushing dark asphalt/grass
+		// to pure black or blowing out bright neon highlights on PSP's 16-bit RGB565 FB.
 		float avg = (gr + gg + gb)/3.0f;
 		gr = avg + (gr - avg)*0.5f;
 		gg = avg + (gg - avg)*0.5f;
 		gb = avg + (gb - avg)*0.5f;
+		gr = Clamp(1.0f + (gr - 1.0f)*0.45f, 0.82f, 1.32f);
+		gg = Clamp(1.0f + (gg - 1.0f)*0.45f, 0.82f, 1.32f);
+		gb = Clamp(1.0f + (gb - 1.0f)*0.45f, 0.82f, 1.32f);
 	}
 
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
@@ -427,10 +444,12 @@ CMBlur::Ps2ColourFilter(RwCamera *cam, int r, int g, int b, bool exact)
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-	if(gr > 1.0f || gg > 1.0f || gb > 1.0f)
+	// 1.5% deadband avoids issuing a redundant second full-screen eDRAM blend
+	// pass when a colour channel sits at ~1.0 due to floating-point smoothing.
+	if(gr > 1.015f || gg > 1.015f || gb > 1.015f)
 		FilterQuad(fv, (int)Clamp((gr-1.0f)*255.0f, 0.0f, 255.0f), (int)Clamp((gg-1.0f)*255.0f, 0.0f, 255.0f),
 			(int)Clamp((gb-1.0f)*255.0f, 0.0f, 255.0f), rwBLENDDESTCOLOR, rwBLENDONE);
-	if(gr < 1.0f || gg < 1.0f || gb < 1.0f)
+	if(gr < 0.985f || gg < 0.985f || gb < 0.985f)
 		FilterQuad(fv, (int)(Min(gr, 1.0f)*255.0f), (int)(Min(gg, 1.0f)*255.0f), (int)(Min(gb, 1.0f)*255.0f),
 			rwBLENDZERO, rwBLENDSRCCOLOR);
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
@@ -456,6 +475,10 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 	if(type == MOTION_BLUR_LIGHT_SCENE && pspTune.colourFilter != 1){
 		if(pspTune.colourFilter >= 2)
 			Ps2ColourFilter(cam, r, g, b, pspTune.colourFilter == 3);
+#ifndef N3DS
+		if(BlurOn)
+			rw::psp::neonBloom(24);
+#endif
 		return;
 	}
 #endif
@@ -715,8 +738,8 @@ CMBlur::OverlayRenderFx(RwCamera *cam, RwRaster *frontBuf)
 		case FXTYPE_BLOOD1:
 		case FXTYPE_BLOOD2: {
 			drawWaterDrops = true;
-			int32 width  = Pow(2.0f, int32(log2(RwRasterGetWidth (RwCameraGetRaster(cam))))+1);
-			int32 height = Pow(2.0f, int32(log2(RwRasterGetHeight(RwCameraGetRaster(cam))))+1);
+			int32 width  = (int32)NextPow2Strict((uint32)RwRasterGetWidth (RwCameraGetRaster(cam)));
+			int32 height = (int32)NextPow2Strict((uint32)RwRasterGetHeight(RwCameraGetRaster(cam)));
 
 			float u1Off = (fxRect[i].w - fxRect[i].x)/width;
 			float u2Off = u1Off - (fxRect[i].w - fxRect[i].x + 0.5f)*0.66f/width;

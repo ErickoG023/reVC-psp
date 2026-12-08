@@ -1001,7 +1001,19 @@ void CGame::Process(void)
 #define LAP(n)
 #endif
 	uint32 startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
+#ifdef PSP
+	struct PspScopeUs {
+		unsigned int &acc;
+		unsigned int t0;
+		PspScopeUs(unsigned int &a) : acc(a), t0(pspTimeUs()) {}
+		~PspScopeUs() { acc += pspTimeUs() - t0; }
+	};
+	{ PspScopeUs _pspSt(pspPerfAccum.lStream);
+#endif
 	CStreaming::Update();
+#ifdef PSP
+	}
+#endif
 	LAP(16);
 	uint32 processTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond() - startTime;
 	CWindModifiers::Number = 0;
@@ -1023,7 +1035,13 @@ void CGame::Process(void)
 		CWeather::Update();
 
 		PUSH_MEMID(MEMID_SCRIPT);
+#ifdef PSP
+		{ PspScopeUs _pspSc(pspPerfAccum.lScript);
+#endif
 		CTheScripts::Process();
+#ifdef PSP
+		}
+#endif
 		POP_MEMID();
 		LAP(17);
 
@@ -1039,12 +1057,24 @@ void CGame::Process(void)
 #ifdef GTA_SCENE_EDIT
 		CSceneEdit::Update();
 #endif
+#ifdef PSP
+		if((CTimer::GetFrameCounter() & 1) == 0)
+#endif
 		CSetPieces::Update();
 		CEventList::Update();
+#ifdef PSP
+		{ PspScopeUs _pspPt(pspPerfAccum.lPart);
+#endif
 		CParticle::Update();
+#ifdef PSP
+		}
+#endif
 		gFireManager.Update();
 
 		// Otherwise even on 30 fps most probably you won't see any peds around Ocean View Hospital
+#ifdef PSP
+		unsigned int pspPeds0 = pspTimeUs();
+#endif
 #if defined FIX_BUGS && !defined SQUEEZE_PERFORMANCE
 		if (processTime > 2) {
 #else
@@ -1056,9 +1086,16 @@ void CGame::Process(void)
 			CPopulation::Update(true);
 			processTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond() - startTime;
 		}
+#ifdef PSP
+		pspPerfAccum.lPeds += pspTimeUs() - pspPeds0;
+#endif
 		LAP(18);
 		CWeapon::UpdateWeapons();
-		if (!CCutsceneMgr::IsRunning())
+		if (!CCutsceneMgr::IsRunning()
+#ifdef PSP
+			&& (CTimer::GetFrameCounter() & 1) == 1
+#endif
+		)
 			CTheCarGenerators::Process();
 		if (!CReplay::IsPlayingBack())
 			CCranes::UpdateCranes();
@@ -1070,7 +1107,13 @@ void CGame::Process(void)
 
 		PUSH_MEMID(MEMID_WORLD);
 		LAP(21);
+#ifdef PSP
+		unsigned int pspWorld0 = pspTimeUs();
+#endif
 		CWorld::Process();
+#ifdef PSP
+		pspPerfAccum.lWorld += pspTimeUs() - pspWorld0;
+#endif
 		POP_MEMID();
 		LAP(19);
 
@@ -1078,29 +1121,54 @@ void CGame::Process(void)
 		CPacManPickups::Update();
 		CPickups::Update();
 		CGarages::Update();
+#ifdef PSP
+		if((CTimer::GetFrameCounter() & 1) == 0)
+#endif
 		CRubbish::Update();
 		CSpecialFX::Update();
 		CRopes::Update();
 		CTimeCycle::Update();
-		if (CReplay::ShouldStandardCameraBeProcessed())
+		if (CReplay::ShouldStandardCameraBeProcessed()) {
+#ifdef PSP
+			unsigned int pspCam0 = pspTimeUs();
+#endif
 			TheCamera.Process();
+#ifdef PSP
+			pspPerfAccum.lCam += pspTimeUs() - pspCam0;
+#endif
+		}
 		CCullZones::Update();
 		if (!CReplay::IsPlayingBack())
 			CGameLogic::Update();
 		CBridge::Update();
 		CCoronas::DoSunAndMoon();
+#ifdef PSP
+		{ PspScopeUs _pspCo(pspPerfAccum.lCorona);
+#endif
 		CCoronas::Update();
+#ifdef PSP
+		}
+#endif
 		CShadows::UpdateStaticShadows();
 		CShadows::UpdatePermanentShadows();
+#ifdef PSP
+		if((CTimer::GetFrameCounter() & 3) == 0)
+#endif
 		gPhoneInfo.Update();
 		if (!CReplay::IsPlayingBack())
 		{
 			PUSH_MEMID(MEMID_CARS);
+#ifdef PSP
+			unsigned int pspCars0 = pspTimeUs();
+#endif
 			if (processTime < 2)
 				CCarCtrl::GenerateRandomCars();
 			CRoadBlocks::GenerateRoadBlocks();
 			CCarCtrl::RemoveDistantCars();
 			CCarCtrl::RemoveCarsIfThePoolGetsFull();
+#ifdef PSP
+			pspPerfAccum.lCars += pspTimeUs() - pspCars0;
+#endif
 			POP_MEMID();
 		}
 		LAP(20);

@@ -567,6 +567,62 @@ void CRadar::DrawBlips()
 			DrawRadarSprite(RADAR_SPRITE_NORTH, out.x, out.y, 255);
 		}
 
+#ifdef PSP
+		// Single-pass classification over NUMRADARBLIPS preserving exact 4-layer draw order.
+		if (!CTheScripts::bPlayerIsInTheStatium || !FrontEndMenuManager.m_bMenuMapActive) {
+			uint8 p0[NUMRADARBLIPS], p1[NUMRADARBLIPS], p2[NUMRADARBLIPS], p3[NUMRADARBLIPS];
+			int32 n0 = 0, n1 = 0, n2 = 0, n3 = 0;
+			for (int blipId = 0; blipId < NUMRADARBLIPS; blipId++) {
+				const sRadarTrace &t = ms_RadarTrace[blipId];
+				if (!t.m_bInUse)
+					continue;
+				uint8 sp = t.m_eRadarSprite;
+				bool isShop = (sp == RADAR_SPRITE_SAVE || sp == RADAR_SPRITE_HARDWARE ||
+				               sp == RADAR_SPRITE_SPRAY || sp == RADAR_SPRITE_GUN);
+				switch (t.m_eBlipType) {
+					case BLIP_CAR:
+					case BLIP_CHAR:
+					case BLIP_OBJECT:
+						if (sp == RADAR_SPRITE_PROPERTY)
+							p0[n0++] = (uint8)blipId;
+						else if (isShop)
+							p1[n1++] = (uint8)blipId;
+						else
+							p2[n2++] = (uint8)blipId;
+						break;
+					case BLIP_COORD:
+					case BLIP_CONTACT_POINT:
+						if (sp == RADAR_SPRITE_PHONE)
+							p0[n0++] = (uint8)blipId;
+						else if (isShop)
+							p1[n1++] = (uint8)blipId;
+						else if (sp != RADAR_SPRITE_PROPERTY)
+							p3[n3++] = (uint8)blipId;
+						break;
+					default:
+						break;
+				}
+			}
+			for (int i = 0; i < n0; i++) {
+				int id = p0[i];
+				if (ms_RadarTrace[id].m_eBlipType == BLIP_COORD || ms_RadarTrace[id].m_eBlipType == BLIP_CONTACT_POINT)
+					DrawCoordBlip(id);
+				else
+					DrawEntityBlip(id);
+			}
+			for (int i = 0; i < n1; i++) {
+				int id = p1[i];
+				if (ms_RadarTrace[id].m_eBlipType == BLIP_COORD || ms_RadarTrace[id].m_eBlipType == BLIP_CONTACT_POINT)
+					DrawCoordBlip(id);
+				else
+					DrawEntityBlip(id);
+			}
+			for (int i = 0; i < n2; i++)
+				DrawEntityBlip(p2[i]);
+			for (int i = 0; i < n3; i++)
+				DrawCoordBlip(p3[i]);
+		}
+#else
 		for(int blipId = 0; blipId < NUMRADARBLIPS; blipId++) {
 			if (!ms_RadarTrace[blipId].m_bInUse)
 				continue;
@@ -657,6 +713,7 @@ void CRadar::DrawBlips()
 					break;
 			}
 		}
+#endif
 		if (FrontEndMenuManager.m_bMenuMapActive) {
 			CVector2D in, out;
 			if (!CTheScripts::bPlayerIsInTheStatium)
@@ -758,6 +815,35 @@ void CRadar::DrawRadarMask()
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
 #endif
 
+#ifdef PSP
+	static CVector2D s_maskOut[4][8];
+	static bool s_maskValid = false;
+	static int32 s_maskW = 0, s_maskH = 0;
+	static bool s_maskMenu = false;
+
+	if (!s_maskValid || s_maskW != SCREEN_WIDTH || s_maskH != SCREEN_HEIGHT ||
+	    s_maskMenu != FrontEndMenuManager.m_bMenuMapActive) {
+		CVector2D in;
+		for (int i = 0; i < 4; i++) {
+			in.x = corners[i].x;
+			in.y = corners[i].y;
+			TransformRadarPointToScreenSpace(s_maskOut[i][0], in);
+			for (int j = 0; j < 7; j++) {
+				in.x = corners[i].x * Cos(j * (PI / 2.0f / 6.0f));
+				in.y = corners[i].y * Sin(j * (PI / 2.0f / 6.0f));
+				TransformRadarPointToScreenSpace(s_maskOut[i][j + 1], in);
+			}
+		}
+		s_maskValid = true;
+		s_maskW = SCREEN_WIDTH;
+		s_maskH = SCREEN_HEIGHT;
+		s_maskMenu = FrontEndMenuManager.m_bMenuMapActive;
+	}
+	for (int i = 0; i < 4; i++) {
+		CSprite2d::SetMaskVertices(8, (float *)s_maskOut[i]);
+		RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, CSprite2d::GetVertices(), 8);
+	}
+#else
 	CVector2D out[8];
 	CVector2D in;
 
@@ -778,6 +864,7 @@ void CRadar::DrawRadarMask()
 		CSprite2d::SetMaskVertices(8, (float *)out);
 		RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, CSprite2d::GetVertices(), 8);
 	}
+#endif
 #if !defined(GTA_PS2_STUFF) && defined(RWLIBS)
 	RwD3D8SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
 #endif

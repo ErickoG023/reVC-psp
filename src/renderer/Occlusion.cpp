@@ -69,7 +69,8 @@ COcclusion::AddOne(float x, float y, float z, float width, float length, float h
 
 bool 
 COccluder::NearCamera() {
-	return (TheCamera.GetPosition() - CVector(x, y, z)).Magnitude() - (Max(width, length) / 2.0f) < 250.0f;
+	float maxDist = 250.0f + Max(width, length) * 0.5f;
+	return (TheCamera.GetPosition() - CVector(x, y, z)).MagnitudeSqr() < maxDist * maxDist;
 }
 
 bool
@@ -421,10 +422,11 @@ bool COcclusion::IsAABoxOccluded(CVector pos, float width, float length, float h
 				return true;
 
 			if (aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) {
-				if (CalcScreenCoors(minCorner, &coors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(maxCorner.x, maxCorner.y, minCorner.z), &coors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(maxCorner.x, minCorner.y, maxCorner.z), &coors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(minCorner.x, maxCorner.y, maxCorner.z), &coors, &outW, &outH) && !aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
+				CVector cornerCoors;
+				if (CalcScreenCoors(minCorner, &cornerCoors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(maxCorner.x, maxCorner.y, minCorner.z), &cornerCoors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(maxCorner.x, minCorner.y, maxCorner.z), &cornerCoors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(minCorner.x, maxCorner.y, maxCorner.z), &cornerCoors) && !aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
 
 				return true;
 			}
@@ -504,22 +506,26 @@ bool CEntity::IsEntityOccluded(void) {
 	if (COcclusion::NumActiveOccluders == 0 || !CalcScreenCoors(GetBoundCentre(), &coors, &width, &height))
 		return false;
 
-	float area = Max(width, height) * GetBoundRadius() * 0.9f;
+	float boundRadius = GetBoundRadius();
+	float area = Max(width, height) * boundRadius * 0.9f;
+	float zCheck = coors.z - (boundRadius * 0.85f);
 
 	for (int i = 0; i < COcclusion::NumActiveOccluders; i++) {
-		if (coors.z - (GetBoundRadius() * 0.85f) > COcclusion::aActiveOccluders[i].radius) {
+		if (zCheck > COcclusion::aActiveOccluders[i].radius) {
 			if (COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, area)) {
 				return true;
 			}
 
 			if (COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) {
-				CVector min = m_matrix * CModelInfo::GetColModel(m_modelIndex)->boundingBox.min;
-				CVector max = m_matrix * CModelInfo::GetColModel(m_modelIndex)->boundingBox.max;
+				const CBox &bbox = CModelInfo::GetColModel(m_modelIndex)->boundingBox;
+				CVector min = m_matrix * bbox.min;
+				CVector max = m_matrix * bbox.max;
+				CVector cornerCoors;
 
-				if (CalcScreenCoors(min, &coors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(max.x, max.y, min.z), &coors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(max.x, min.y, max.z), &coors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
-				if (CalcScreenCoors(CVector(min.x, max.y, max.z), &coors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(coors.x, coors.y, 0.0f)) continue;
+				if (CalcScreenCoors(min, &cornerCoors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(max.x, max.y, min.z), &cornerCoors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(max.x, min.y, max.z), &cornerCoors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
+				if (CalcScreenCoors(CVector(min.x, max.y, max.z), &cornerCoors) && !COcclusion::aActiveOccluders[i].IsPointWithinOcclusionArea(cornerCoors.x, cornerCoors.y, 0.0f)) continue;
 
 				return true;
 			}

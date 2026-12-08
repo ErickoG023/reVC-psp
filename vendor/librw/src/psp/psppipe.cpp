@@ -174,6 +174,47 @@ freeSourceData(Geometry *geo)
 	geo->morphTargets = mt;
 }
 
+static uint8
+computeCutoutSafe(InstanceDataHeader *header)
+{
+	if(header->numMeshes == 0)
+		return 0;
+	InstanceData *inst = header->inst;
+	for(uint32 i = 0; i < header->numMeshes; i++, inst++){
+		if(inst->vertexAlpha)
+			return 0;
+		Material *m = inst->material;
+		if(m == nil)
+			continue;
+		if(m->color.alpha < 253)
+			return 0;
+		Texture *tex = m->texture;
+		if(tex && tex->raster){
+			if(tex->raster->platform != PLATFORM_PSP)
+				return 0;
+			PspRaster *natras = GETPSPRASTEREXT(tex->raster);
+			if(!natras->cutoutAlpha)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+static uint8
+computeHasEnvMap(InstanceDataHeader *header)
+{
+	InstanceData *inst = header->inst;
+	for(uint32 i = 0; i < header->numMeshes; i++, inst++){
+		Material *m = inst->material;
+		if(m == nil)
+			continue;
+		MatFX *matfx = MatFX::get(m);
+		if(matfx && matfx->type == MatFX::ENVMAP)
+			return 1;
+	}
+	return 0;
+}
+
 static InstanceDataHeader *instanceTessellated(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge);
 
 // Splitting the big ground polygons of a model that just streamed in took
@@ -839,6 +880,8 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 		}
 		sceKernelDcacheWritebackRange(header->tessIndexBuffer, b.numIdx*2);
 		sceKernelDcacheWritebackRange(header->vertexBuffer, b.numVerts*l.stride);
+		header->isCutoutSafe = computeCutoutSafe(header);
+		header->hasEnvMap = computeHasEnvMap(header);
 		tessStats[0]++;
 		tessStats[1] += geo->numVertices;
 		tessStats[2] += b.numVerts;
@@ -1067,6 +1110,8 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 				}
 	}
 	sceKernelDcacheWritebackRange(header->vertexBuffer, header->totalNumVertex*l.stride);
+	header->isCutoutSafe = computeCutoutSafe(header);
+	header->hasEnvMap = computeHasEnvMap(header);
 }
 
 float32 tessNearDist = 12.0f;
@@ -1183,6 +1228,18 @@ clipSetup(Atomic *atomic)
 		return;
 	// completely behind the camera: nothing to draw anyway
 	if(vz + r < clip.nearZ)
+		return;
+	// Small and medium meshes (including palm trees and foliage clusters) safely
+	// clear of the near plane never wrap 16-bit GE guard-band coordinates; hardware
+	// GU_CLIP_PLANES handles frustum edges directly and keeps them on baked GE replay.
+	if(r < 32.0f && vz - r > clip.nearZ + 1.5f)
+		return;
+	// Huge distant LOD meshes (e.g. IslandLODmainland / IslandLODbeach,
+	// radius >= 200 m) whose bounding sphere is safely clear of the near
+	// plane do not need per-frame CPU guard-band clipping and can stay on
+	// the baked GE replay path; keep near-plane clipping active whenever
+	// the sphere approaches clip.nearZ so 16-bit GE coords never overflow.
+	if(r >= 200.0f && vz - r > clip.nearZ + 30.0f)
 		return;
 	Geometry *geo = atomic->geometry;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
@@ -1338,57 +1395,96 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 	return nv;
 }
 
-// check and draw a range of triangles (strip or list)
+enum {
+	CLIP_SCRATCH_MAX_IDX = 4096,
+	CLIP_SCRATCH_VERT_BYTES = 64 * 1024
+};
+static uint16 clipScratchIdx[CLIP_SCRATCH_MAX_IDX];
+static uint8 __attribute__((aligned(16))) clipScratchVert[CLIP_SCRATCH_VERT_BYTES];
+
+static void
+flushClipScratch(int32 vtype, const void *origVerts, uint32 &nk, uint32 &nv, uint32 stride)
+{
+	if(nk){
+		uint16 *dstIdx = (uint16*)allocFrameMemory(nk * sizeof(uint16));
+		if(dstIdx){
+			memcpy(dstIdx, clipScratchIdx, nk * sizeof(uint16));
+			drawArray(GU_TRIANGLES, vtype, nk, dstIdx, origVerts);
+		}
+		nk = 0;
+	}
+	if(nv){
+		uint32 bytes = nv * stride;
+		uint8 *dstVert = (uint8*)allocFrameMemory(bytes);
+		if(dstVert){
+			memcpy(dstVert, clipScratchVert, bytes);
+			drawArray(GU_TRIANGLES, vtype & ~GU_INDEX_BITS, nv, nil, dstVert);
+		}
+		nv = 0;
+	}
+}
+
+// Single-pass guard-band classification & clipping using static L1-warm scratch buffers;
+// only allocates exact bytes needed from the GE list when triangles are actually cut or
+// the scratch buffer fills mid-mesh.
 static void
 drawClippedRange(InstanceDataHeader *header, const uint16 *ind, uint32 ni, bool strip, int32 vtype)
 {
 	uint32 numTris = strip ? (ni >= 3 ? ni-2 : 0) : ni/3;
 	if(numTris == 0)
 		return;
-	clipStats[strip ? 7 : 8] += numTris;
-	// first pass: classify, count
-	uint32 keep = 0, cut = 0;
-	for(uint32 t = 0; t < numTris; t++){
-		uint16 a, b, c;
-		if(strip){ a = ind[t]; b = ind[t+1]; c = ind[t+2]; if(a == b || b == c || a == c) continue; }
-		else{ a = ind[t*3]; b = ind[t*3+1]; c = ind[t*3+2]; }
-		uint32 ca = clipVertex(header, a)->code, cb = clipVertex(header, b)->code, cc = clipVertex(header, c)->code;
-		if((ca & cb & cc) & CL_INVISIBLE) continue;
-		if(((ca | cb | cc) & CL_GUARD) == 0) keep++;
-		else cut++;
-	}
-	if(cut == 0){
-		// nothing the GE would drop: as it is
-		drawArray(strip ? GU_TRIANGLE_STRIP : GU_TRIANGLES, vtype, ni, ind, header->vertexBuffer);
-		return;
-	}
 	uint32 stride = header->stride;
-	uint16 *outIdx = keep ? (uint16*)allocFrameMemory(keep*3*2) : nil;
-	uint8 *outVert = (uint8*)allocFrameMemory(cut*24*stride);	// at most 8 corners -> 6 triangles
-	if(outVert == nil || keep && outIdx == nil)
+	if(stride == 0)
 		return;
-	uint32 nk = 0, nv = 0;
+	uint32 maxScratchVerts = CLIP_SCRATCH_VERT_BYTES / stride;
+	if(maxScratchVerts < 24)
+		return;
+	clipStats[strip ? 7 : 8] += numTris;
+
+	uint32 nk = 0, nv = 0, nCut = 0;
+	bool flushed = false;
 	for(uint32 t = 0; t < numTris; t++){
 		uint16 a, b, c;
 		if(strip){
 			a = ind[t]; b = ind[t+1]; c = ind[t+2];
 			if(a == b || b == c || a == c) continue;
 			if(t & 1){ uint16 x = a; a = b; b = x; }	// keep the winding
-		}else{ a = ind[t*3]; b = ind[t*3+1]; c = ind[t*3+2]; }
-		uint32 ca = clipCache[a].code, cb = clipCache[b].code, cc = clipCache[c].code;
+		}else{
+			a = ind[t*3]; b = ind[t*3+1]; c = ind[t*3+2];
+		}
+		uint32 ca = clipVertex(header, a)->code;
+		uint32 cb = clipVertex(header, b)->code;
+		uint32 cc = clipVertex(header, c)->code;
 		if((ca & cb & cc) & CL_INVISIBLE){
 			clipStats[3]++;
-		}else if(((ca | cb | cc) & CL_GUARD) == 0){
-			outIdx[nk++] = a; outIdx[nk++] = b; outIdx[nk++] = c;
+			continue;
+		}
+		uint32 guard = (ca | cb | cc) & CL_GUARD;
+		if(guard == 0){
+			if(nk + 3 > CLIP_SCRATCH_MAX_IDX){
+				flushClipScratch(vtype, header->vertexBuffer, nk, nv, stride);
+				flushed = true;
+			}
+			clipScratchIdx[nk++] = a;
+			clipScratchIdx[nk++] = b;
+			clipScratchIdx[nk++] = c;
 		}else{
-			nv += clipTriangle(header, a, b, c, (ca | cb | cc) & CL_GUARD, outVert + nv*stride);
+			if(nv + 24 > maxScratchVerts){
+				flushClipScratch(vtype, header->vertexBuffer, nk, nv, stride);
+				flushed = true;
+			}
+			nv += clipTriangle(header, a, b, c, guard, clipScratchVert + nv*stride);
+			nCut++;
 			clipStats[2]++;
 		}
 	}
-	if(nk)
-		drawArray(GU_TRIANGLES, vtype, nk, outIdx, header->vertexBuffer);
-	if(nv)
-		drawArray(GU_TRIANGLES, vtype & ~GU_INDEX_BITS, nv, nil, outVert);
+	if(!flushed && nCut == 0){
+		// Nothing clipped and buffer fits: replay original index array with zero allocFrameMemory.
+		if(nk)
+			drawArray(strip ? GU_TRIANGLE_STRIP : GU_TRIANGLES, vtype, ni, ind, header->vertexBuffer);
+		return;
+	}
+	flushClipScratch(vtype, header->vertexBuffer, nk, nv, stride);
 }
 
 // where is a box (model space) for the GE: 0 inside the guard band, 1 partly
@@ -1526,7 +1622,7 @@ bakeLookup(InstanceDataHeader *header, int32 lit, uint32 *key, unsigned int **re
 	*key = bakeKeyFor(header, lit);
 	for(int i = 0; i < 4; i++)
 		if(header->bake[i] && header->bakeEpoch[i] == bakeEpoch && header->bakeKey[i] == *key){
-			if(bakeReplay(header->bake[i])){
+			if(bakeReplay(header->bake[i], header->bakeTouchesLights[i])){
 				drawCalls += header->numMeshes;
 				return 1;
 			}
@@ -1546,7 +1642,8 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 {
 	if(rec == nil)
 		return;
-	uint32 *b = bakeRecordEnd(rec);
+	uint8 touchesLights = 0;
+	uint32 *b = bakeRecordEnd(rec, &touchesLights);
 	if(b == nil)
 		return;
 	// a free or out of date slot, else the next in turn
@@ -1561,7 +1658,61 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 	header->bake[slot] = b;
 	header->bakeKey[slot] = key;
 	header->bakeEpoch[slot] = bakeEpoch;
+	header->bakeTouchesLights[slot] = touchesLights;
 	header->bakeRecords++;
+}
+
+void
+renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess)
+{
+	if(atomic == nil)
+		return;
+	if(atomic->renderCB != Atomic::defaultRenderCB){
+		atomic->render();
+		return;
+	}
+	Geometry *geo = atomic->geometry;
+	if(geo == nil || geo->instData == nil || geo->instData->platform != PLATFORM_PSP){
+		atomic->render();
+		return;
+	}
+	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
+	if(atomic->pipeline != nil &&
+	   (atomic->pipeline->pluginID != 0 &&
+	    !(atomic->pipeline->pluginID == ID_MATFX && (!envMapEnabled || !header->hasEnvMap)))){
+		atomic->render();
+		return;
+	}
+	uint32 flags = geo->flags;
+	setWorldMatrix(atomic->getFrame()->getLTM());
+	// Static world/LOD atomics drawn under DeActivateDirectional() + SetAmbientColours():
+	// apply world ambient light via hardware emissive (zero GU_LIGHT0..3, zero
+	// World::enumerateLights()) so night roads, grass, and facades retain full
+	// RenderWare prelight + ambient detail while staying on baked GE replay.
+	extern int32 setupStaticAmbient(void);
+	int32 lit = (flags & Geometry::LIGHT) ? setupStaticAmbient() : 0;
+	if(checkTess)
+		chooseTess(atomic, header);
+	else
+		drawTess = false;
+	clipSetup(atomic);
+	uint32 key = 0;
+	unsigned int *rec;
+	if(bakeLookup(header, lit, &key, &rec)){
+		clip.active = false;
+		return;
+	}
+	InstanceData *inst = header->inst;
+	for(uint32 n = 0; n < header->numMeshes; n++, inst++)
+		renderMeshBase(atomic, header, inst, flags, lit);
+	clip.active = false;
+	bakeStore(header, key, rec);
+}
+
+void
+renderStaticLodAtomic(Atomic *atomic)
+{
+	renderStaticWorldAtomic(atomic, 0);
 }
 
 void
@@ -1605,25 +1756,45 @@ static RawMatrix normal2texcoord = {
 	{ 0.5f,  0.5f, 0.0f }, 1.0f
 };
 
+static uint32 envCamInvSerial;
+static RawMatrix envCamInvMat;
+
 static void
 renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, MatFX::Env *env)
 {
 	if(!envMapEnabled || env->tex == nil || env->coefficient <= 0.0f ||
 	   !(atomic->geometry->flags & Geometry::NORMALS))
 		return;
+	// Skip 2nd reflection pass on distant vehicles (> 38 m) where _vlo renders anyway
+	Sphere *bs = atomic->getWorldBoundingSphere();
+	float32 dx = bs->center.x - camWorldPos.x;
+	float32 dy = bs->center.y - camWorldPos.y;
+	float32 dz = bs->center.z - camWorldPos.z;
+	if(dx*dx + dy*dy + dz*dz > 38.0f * 38.0f)
+		return;
 	Frame *frame = env->frame;
-	if(frame == nil)
-		frame = ((Camera*)engine->currentCamera)->getFrame();
+	RawMatrix inv;
+	if(frame == nil){
+		if(envCamInvSerial != camSerial){
+			Matrix invMat;
+			Matrix::invert(&invMat, ((Camera*)engine->currentCamera)->getFrame()->getLTM());
+			convMatrix(&envCamInvMat, &invMat);
+			envCamInvMat.pos.set(0.0f, 0.0f, 0.0f);
+			envCamInvSerial = camSerial;
+		}
+		inv = envCamInvMat;
+	}else{
+		Matrix invMat;
+		Matrix::invert(&invMat, frame->getLTM());
+		convMatrix(&inv, &invMat);
+		inv.pos.set(0.0f, 0.0f, 0.0f);
+	}
 
 	// texture matrix: model normal -> world -> env frame space -> uv
-	Matrix invMat;
-	Matrix::invert(&invMat, frame->getLTM());
-	RawMatrix inv, world, tmp, envMtx;
-	convMatrix(&inv, &invMat);
-	inv.pos.set(0.0f, 0.0f, 0.0f);
+	RawMatrix world, tmp, envMtx;
 	convMatrix(&world, atomic->getFrame()->getLTM());
 	world.pos.set(0.0f, 0.0f, 0.0f);
-	float uscale = fabs(normal2texcoord.right.x);
+	float uscale = fabsf(normal2texcoord.right.x);
 	normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
 	RawMatrix::mult(&tmp, &world, &inv);
 	RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
@@ -1675,24 +1846,35 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	int32 lit = setupLights(atomic);
 	chooseTess(atomic, header);
 	clipSetup(atomic);
-	// without the reflection pass it's the default pipeline: may be recorded
+	// Enable hardware specular clearcoat exclusively on lit vehicle/MatFX envmap bodies
+	bool doEnv = envMapEnabled && header->hasEnvMap;
+	bool doSpec = lit && header->hasEnvMap && (flags & Geometry::NORMALS) != 0;
 	uint32 key = 0;
 	unsigned int *rec = nil;
-	if(!envMapEnabled && bakeLookup(header, lit, &key, &rec)){
+	if(!doEnv && !doSpec && bakeLookup(header, lit, &key, &rec)){
 		clip.active = false;
 		return;
 	}
 	InstanceData *inst = header->inst;
 	for(uint32 n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = (doEnv || doSpec) ? MatFX::get(inst->material) : nil;
+		bool meshSpec = doSpec && matfx && matfx->type == MatFX::ENVMAP && matfx->fx[0].env.coefficient > 0.0f;
+		if(meshSpec){
+			float32 coef = matfx->fx[0].env.coefficient;
+			if(coef < 0.25f) coef = 0.25f;
+			if(coef > 0.85f) coef = 0.85f;
+			uint32 sb = (uint32)(coef * 195.0f);
+			uint32 specCol = sb | (sb << 8) | (sb << 16);
+			setVehicleSpecular(1, 16.0f, specCol);
+		}
 		renderMeshBase(atomic, header, inst, flags, lit);
-		if(!envMapEnabled)
-			continue;
-		MatFX *matfx = MatFX::get(inst->material);
-		if(matfx && matfx->type == MatFX::ENVMAP){
+		if(meshSpec)
+			setVehicleSpecular(0, 0.0f, 0);
+		if(doEnv && matfx && matfx->type == MatFX::ENVMAP){
 			renderEnvPass(atomic, header, inst, &matfx->fx[0].env);
-			// lighting was switched off for the env pass, make sure the
-			// next mesh sets it up again
-			setupLights(atomic);
+			// GE light registers are still loaded for this atomic; only re-enable
+			// GU_LIGHTING without re-running World::enumerateLights() per mesh.
+			setLighting(lit);
 		}
 	}
 	clip.active = false;
@@ -1977,7 +2159,87 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	rwFree(batchIndexCount);
 }
 
-static Matrix skinMatrices[256];
+static Matrix __attribute__((aligned(16))) skinMatrices[256];
+
+// VFPU-accelerated bone matrix palette multiply (dst = inv * hier - camOff),
+// using lv.q/sv.q when source matrices are 16-byte aligned and alignment-safe
+// lv.s + sv.q otherwise. Operates with .t triple ops so pad words in column 3
+// never contaminate translation.
+static inline void
+skinMultVfpuAligned(Matrix *dst, const Matrix *a, const Matrix *b, const V3d *camOff)
+{
+	__asm__ volatile(
+		"lv.q C100,  0(%2)\n" "lv.q C110, 16(%2)\n"
+		"lv.q C120, 32(%2)\n" "lv.q C130, 48(%2)\n"
+		"lv.q C000,  0(%1)\n" "lv.q C010, 16(%1)\n"
+		"lv.q C020, 32(%1)\n" "lv.q C030, 48(%1)\n"
+		"lv.s S400,  0(%3)\n" "lv.s S401,  4(%3)\n" "lv.s S402,  8(%3)\n"
+		"vscl.t C200, C100, S000\n"
+		"vscl.t C210, C100, S010\n"
+		"vscl.t C220, C100, S020\n"
+		"vscl.t C230, C100, S030\n"
+		"vscl.t C300, C110, S001\n"
+		"vscl.t C310, C110, S011\n"
+		"vscl.t C320, C110, S021\n"
+		"vscl.t C330, C110, S031\n"
+		"vadd.t C200, C200, C300\n"
+		"vadd.t C210, C210, C310\n"
+		"vadd.t C220, C220, C320\n"
+		"vadd.t C230, C230, C330\n"
+		"vscl.t C300, C120, S002\n"
+		"vscl.t C310, C120, S012\n"
+		"vscl.t C320, C120, S022\n"
+		"vscl.t C330, C120, S032\n"
+		"vadd.t C200, C200, C300\n"
+		"vadd.t C210, C210, C310\n"
+		"vadd.t C220, C220, C320\n"
+		"vadd.t C230, C230, C330\n"
+		"vadd.t C230, C230, C130\n"
+		"vsub.t C230, C230, C400\n"
+		"sv.q C200,  0(%0)\n" "sv.q C210, 16(%0)\n"
+		"sv.q C220, 32(%0)\n" "sv.q C230, 48(%0)\n"
+		: : "r"(dst), "r"(a), "r"(b), "r"(camOff) : "memory");
+}
+
+static inline void
+skinMultVfpuUnaligned(Matrix *dst, const Matrix *a, const Matrix *b, const V3d *camOff)
+{
+	__asm__ volatile(
+		"lv.s S100,  0(%2)\n" "lv.s S101,  4(%2)\n" "lv.s S102,  8(%2)\n"
+		"lv.s S110, 16(%2)\n" "lv.s S111, 20(%2)\n" "lv.s S112, 24(%2)\n"
+		"lv.s S120, 32(%2)\n" "lv.s S121, 36(%2)\n" "lv.s S122, 40(%2)\n"
+		"lv.s S130, 48(%2)\n" "lv.s S131, 52(%2)\n" "lv.s S132, 56(%2)\n"
+		"lv.s S000,  0(%1)\n" "lv.s S001,  4(%1)\n" "lv.s S002,  8(%1)\n"
+		"lv.s S010, 16(%1)\n" "lv.s S011, 20(%1)\n" "lv.s S012, 24(%1)\n"
+		"lv.s S020, 32(%1)\n" "lv.s S021, 36(%1)\n" "lv.s S022, 40(%1)\n"
+		"lv.s S030, 48(%1)\n" "lv.s S031, 52(%1)\n" "lv.s S032, 56(%1)\n"
+		"lv.s S400,  0(%3)\n" "lv.s S401,  4(%3)\n" "lv.s S402,  8(%3)\n"
+		"vscl.t C200, C100, S000\n"
+		"vscl.t C210, C100, S010\n"
+		"vscl.t C220, C100, S020\n"
+		"vscl.t C230, C100, S030\n"
+		"vscl.t C300, C110, S001\n"
+		"vscl.t C310, C110, S011\n"
+		"vscl.t C320, C110, S021\n"
+		"vscl.t C330, C110, S031\n"
+		"vadd.t C200, C200, C300\n"
+		"vadd.t C210, C210, C310\n"
+		"vadd.t C220, C220, C320\n"
+		"vadd.t C230, C230, C330\n"
+		"vscl.t C300, C120, S002\n"
+		"vscl.t C310, C120, S012\n"
+		"vscl.t C320, C120, S022\n"
+		"vscl.t C330, C120, S032\n"
+		"vadd.t C200, C200, C300\n"
+		"vadd.t C210, C210, C310\n"
+		"vadd.t C220, C220, C320\n"
+		"vadd.t C230, C230, C330\n"
+		"vadd.t C230, C230, C130\n"
+		"vsub.t C230, C230, C400\n"
+		"sv.q C200,  0(%0)\n" "sv.q C210, 16(%0)\n"
+		"sv.q C220, 32(%0)\n" "sv.q C230, 48(%0)\n"
+		: : "r"(dst), "r"(a), "r"(b), "r"(camOff) : "memory");
+}
 
 // returns true when the matrices are in world space
 static bool
@@ -1988,8 +2250,22 @@ computeSkinMatrices(Atomic *a, Skin *skin)
 	if(n > 256) n = 256;
 	if(hier){
 		Matrix *invMats = (Matrix*)skin->inverseMatrices;
-		if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
-			for(int32 i = 0; i < hier->numNodes && i < n; i++){
+		int32 count = hier->numNodes < n ? hier->numNodes : n;
+		bool worldSpace = !(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES);
+		if(rw::matrixMultVfpuOk){
+			V3d camOff = worldSpace ? camWorldPos : makeV3d(0.0f, 0.0f, 0.0f);
+			bool aligned16 = ((((uintptr)invMats) | ((uintptr)hier->matrices)) & 15) == 0;
+			if(aligned16){
+				for(int32 i = 0; i < count; i++)
+					skinMultVfpuAligned(&skinMatrices[i], &invMats[i], &hier->matrices[i], &camOff);
+			}else{
+				for(int32 i = 0; i < count; i++)
+					skinMultVfpuUnaligned(&skinMatrices[i], &invMats[i], &hier->matrices[i], &camOff);
+			}
+			return worldSpace;
+		}
+		if(!worldSpace){
+			for(int32 i = 0; i < count; i++){
 				invMats[i].flags = 0;
 				Matrix::mult(&skinMatrices[i], &invMats[i], &hier->matrices[i]);
 			}
@@ -1997,7 +2273,7 @@ computeSkinMatrices(Atomic *a, Skin *skin)
 			// bones are in world space: give them to the GE as they are and
 			// draw with an identity world matrix (one matrix multiply less
 			// per bone than going back into the atomic's space)
-			for(int32 i = 0; i < hier->numNodes && i < n; i++){
+			for(int32 i = 0; i < count; i++){
 				invMats[i].flags = 0;
 				Matrix::mult(&skinMatrices[i], &invMats[i], &hier->matrices[i]);
 				// camera relative, see setWorldMatrix
@@ -2127,11 +2403,26 @@ initMatFX(void)
 	                       matfxOpen, matfxClose);
 }
 
+// Returns 1 iff every material and mesh of this instanced atomic is opaque or
+// strictly 1-bit alpha-test cutout (cached on InstanceDataHeader at instance time).
+bool32
+isAtomicCutoutSafe(Atomic *atomic)
+{
+	if(atomic == nil || atomic->geometry == nil)
+		return 0;
+	Geometry *geo = atomic->geometry;
+	if(geo->instData == nil || geo->instData->platform != PLATFORM_PSP)
+		return 0;
+	return ((InstanceDataHeader*)geo->instData)->isCutoutSafe;
+}
+
 #else
 
 void *destroyNativeData(void *object, int32, int32) { return object; }
 void initSkin(void) { }
 void initMatFX(void) { }
+bool32 isAtomicCutoutSafe(Atomic *) { return 0; }
+void renderStaticWorldAtomic(Atomic *, bool32) { }
 
 #endif
 

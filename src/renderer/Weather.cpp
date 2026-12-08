@@ -436,11 +436,14 @@ void CWeather::AddRain()
 		}
 	}
 
-	if(Rain > 0.0){
+	if(Rain > 0.0f){
 		startStreamAfterRain = 1;
 		StreamAfterRainTimer = 800;
 	}else if(startStreamAfterRain){
 		if(StreamAfterRainTimer > 0){
+#ifdef PSP
+			if((CTimer::GetFrameCounter() & 1) == 0)
+#endif
 			AddStreamAfterRain();
 			StreamAfterRainTimer--;
 		}else{
@@ -449,14 +452,28 @@ void CWeather::AddRain()
 		}
 	}
 
-	if (Wind > 1.1f)
+	if (Wind > 1.1f
+#ifdef PSP
+		&& (CTimer::GetFrameCounter() & 1) == 0
+#endif
+	)
 		AddSplashesDuringHurricane();
 
 	if (Rain <= 0.1f)
 		return;
+#ifdef PSP
+	if((CTimer::GetFrameCounter() & 1) != 0)
+		return;
+#endif
 	static RwRGBA colour;
-	int numDrops = 5.0f * Rain;
-	int numSplashes = 2.0f * Rain;
+	int numDrops = (int)(5.0f * Rain);
+	int numSplashes = (int)(2.0f * Rain);
+#ifdef PSP
+	if(numDrops > 2) numDrops = 2;
+	int maxSplashes = Min(numSplashes + 4, 6);
+#else
+	int maxSplashes = numSplashes + 15;
+#endif
 	CVector pos, dir;
 	for(int i = 0; i < numDrops; i++){
 		pos.x = CGeneral::GetRandomNumberInRange(0, (int)SCREEN_WIDTH);
@@ -497,7 +514,7 @@ void CWeather::AddRain()
 		CEntity *ent;
 		if(CWorld::ProcessVerticalLine(pos+CVector(0.0f, 0.0f, 40.0f), -40.0f, point, ent, true, false, false, false, true, false, nil)){
 			pos.z = point.point.z;
-			for(int j = 0; j < numSplashes+15; j++){
+			for(int j = 0; j < maxSplashes; j++){
 				CVector pos2 = pos;
 				pos2.x += CGeneral::GetRandomNumberInRange(-15.0f, 15.0f);
 				pos2.y += CGeneral::GetRandomNumberInRange(-15.0f, 15.0f);
@@ -566,7 +583,7 @@ void RenderOneRainStreak(CVector pos, CVector unused, int intensity, bool scale,
 	RwIm3DVertexSetU(&TempBufferRenderVertices[TempBufferVerticesStored + 3], u + RandomTexX);
 	RwIm3DVertexSetV(&TempBufferRenderVertices[TempBufferVerticesStored + 3], RandomTexY);
 	RwIm3DVertexSetU(&TempBufferRenderVertices[TempBufferVerticesStored + 4], 0.5f * u + RandomTex + RandomTexX);
-	RwIm3DVertexSetV(&TempBufferRenderVertices[TempBufferVerticesStored + 5], 0.5f * v + RandomTexY);
+	RwIm3DVertexSetV(&TempBufferRenderVertices[TempBufferVerticesStored + 4], 0.5f * v + RandomTexY);
 	TempBufferIndicesStored += 12;
 	TempBufferVerticesStored += 5;
 }

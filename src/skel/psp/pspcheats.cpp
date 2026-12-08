@@ -1,5 +1,6 @@
 // Simple in-game cheat menu for the PSP port.
-// Open/close: hold L + R and press Select (not in menus or cutscenes).
+// Open/close: hold L + R and press Start (not in menus or cutscenes).
+// (L + R + Select is reserved for toggling the on-screen FPS/frame-time HUD.)
 // D-pad up/down chooses, left/right changes the weapon set or car (L / R:
 // 10 cars at a time),
 // Cross applies, Circle closes.
@@ -262,7 +263,7 @@ pspCheatMenuInput(uint32 b)
 		menuOpen = false;
 		return false;
 	}
-	bool combo = (b & PSP_CTRL_LTRIGGER) && (b & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_SELECT);
+	bool combo = (b & PSP_CTRL_LTRIGGER) && (b & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_START);
 	if(combo){
 		menuOpen = !menuOpen;
 		return true;

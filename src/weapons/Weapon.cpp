@@ -2468,11 +2468,10 @@ CWeapon::FireM16_1stPerson(CEntity *shooter)
 		TheCamera.Cams[TheCamera.ActiveCam].Beta  += float((CGeneral::GetRandomNumber() & 127) - 64) * mult;
 		TheCamera.Cams[TheCamera.ActiveCam].Alpha += float((CGeneral::GetRandomNumber() & 127) - 64) * mult;
 
-		// yes, double
-		double notFiringRate = (20.0 - info->m_nFiringRate) / 80.0;
-		double raisedNotFiringRate = Max(1.0, Max(0.0, notFiringRate));
+		float notFiringRate = (20.0f - (float)info->m_nFiringRate) * (1.0f / 80.0f);
+		float raisedNotFiringRate = Max(1.0f, Max(0.0f, notFiringRate));
 
-		uint8 shakeFreq = 80.0 * raisedNotFiringRate + 130.0;
+		uint8 shakeFreq = (uint8)(80.0f * raisedNotFiringRate + 130.0f);
 		CPad::GetPad(0)->StartShake(20000.0f * CTimer::GetTimeStep() / shakeFreq, shakeFreq);
 	}
 

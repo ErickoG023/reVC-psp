@@ -4,8 +4,14 @@
 
 #define HELP_MSG_LENGTH 256
 
+#if defined(PSP) && !defined(N3DS)
+// ~15% larger top-right HUD digits/stars for PSP's 4.3" screen
+#define HUD_TEXT_SCALE_X 0.80f
+#define HUD_TEXT_SCALE_Y 1.44f
+#else
 #define HUD_TEXT_SCALE_X 0.7f
 #define HUD_TEXT_SCALE_Y 1.25f
+#endif
 
 enum eItems
 {

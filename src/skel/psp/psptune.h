@@ -30,14 +30,36 @@ struct PspTune
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
+	int dynamicLod;		// 0: fixed distances (default); 1: gentle dynamic FG LOD [0.85f, 1.0f]
+	float fgDrawDist;	// base max draw distance for non-LOD foreground buildings (metres, default 135)
+	float lodDrawDist;	// max draw distance for streamed LOD_* silhouettes (metres, default 460)
+	int ps2FogBlend;	// 0-100%: PostFx1 (BlurRGB) warm tint blended into horizon fog (default 25)
+	int dynamicFog;		// 1: performance-adaptive horizon & hardware fog (protects 25 FPS floor)
 };
 
 extern PspTune pspTune;
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)
-extern float pspDynDetail;
-extern int pspFpsShown;	// frames per second for the on-screen counter	// share of lod_scale in use (auto quality, 0.6 - 1)
+extern float pspDynDetail;	// share of lod_scale in use (auto quality, 0.6 - 1)
+extern int pspFpsShown;	// frames per second for the on-screen counter
+extern float pspHudFps;		// smoothed full-frame FPS (includes vblank/swap)
+extern float pspHudFrameMs;	// smoothed full-frame duration in ms
+extern int pspHudFpsVisible;	// live on-screen FPS HUD toggle (init from showFps)
+extern float pspEmaFrameMs;	// EMA of pre-vsync CPU work time (L+V+R) in ms
+extern float pspEmaWorkMs;	// EMA of pre-vsync CPU work time (L+V+R) in ms
+extern float pspDynHorizonT;	// hysteresis-stabilized [0.0f, 1.0f] horizon factor
+extern float pspActiveFgDist;	// live interpolated foreground non-LOD cutoff [95, 160] m
+extern float pspActiveLodDist;	// live interpolated LOD_* skyline horizon [320, 580] m (+ altitude bonus to 650 m)
+extern float pspActiveVehDist;	// live interpolated ambient vehicle cull radius [52, 105] m
+extern float pspActivePedDist;	// live interpolated ambient ped cull radius [38, 78] m
+extern float pspDynFgLodScale;	// live foreground scale ratio (pspActiveFgDist / maxFgDist)
+extern float pspPropCullPx;	// dynamic projected screen-size prop cull threshold [4.5f, 7.0f] px
+extern signed char pspDynamicFogMenu;	// synced Graphics menu toggle (0=Off, 1=On)
+extern signed char pspFogPresetMenu;	// Graphics menu Fog Preset (0=LOW 200m, 1=MEDIUM 280m, 2=HIGH 360m, 3=DYNAMIC)
+extern signed char pspFpsLimitMenu;	// Graphics menu FPS Limit (0=30 FPS, 1=20 FPS)
+extern signed char pspFpsCounterMenu;	// Graphics menu FPS Counter (0=OFF, 1=ON)
+void pspApplyFogPresetImmediate(int preset);
 
 void pspLoadTune(void);
 int pspStreamingBudget(void);	// bytes for streamed models
@@ -55,3 +77,16 @@ unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()
 extern volatile int pspLastLap;	// the frame part that finished last (freeze watchdog)
 #define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); pspProf[n] += t_ - pspT_; pspT_ = t_; pspLastLap = (n); } while(0)
+
+// Compact 120-frame background breakdown logger -> psp_perf.log (zero heap allocs)
+struct PspPerfAccum
+{
+	unsigned int frames;
+	unsigned int lTotal, lCpuRun;
+	unsigned int lWorld, lCars, lPeds, lCam, lAudio;
+	unsigned int lStream, lScript, lPart, lCorona;
+	unsigned int rTotal, rGeWait;
+	unsigned int rRoads, rBldg, rCut, rFade, rWater, rShad, rCorona, rFx, r2D;
+};
+extern PspPerfAccum pspPerfAccum;
+void pspPerfLogTick(void);

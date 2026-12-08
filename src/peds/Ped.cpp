@@ -5960,17 +5960,17 @@ CPed::Flee(void)
 	if (!m_collidingEntityWhileFleeing)
 		return;
 
-	double collidingThingPriorityMult = (double)(m_collidingThingTimer - CTimer::GetTimeInMilliseconds()) * 2.0 / 2500;
+	float collidingThingPriorityMult = (float)(m_collidingThingTimer - CTimer::GetTimeInMilliseconds()) * (2.0f / 2500.0f);
 
-	if (collidingThingPriorityMult <= 1.5) {
-		double angleToFleeEntity = CGeneral::GetRadianAngleBetweenPoints(
+	if (collidingThingPriorityMult <= 1.5f) {
+		float angleToFleeEntity = CGeneral::GetRadianAngleBetweenPoints(
 			GetPosition().x,
 			GetPosition().y,
 			m_collidingEntityWhileFleeing->GetPosition().x,
 			m_collidingEntityWhileFleeing->GetPosition().y);
 		angleToFleeEntity = CGeneral::LimitRadianAngle(angleToFleeEntity);
 
-		double angleToFleeCollidingThing = CGeneral::GetRadianAngleBetweenPoints(
+		float angleToFleeCollidingThing = CGeneral::GetRadianAngleBetweenPoints(
 			m_vecDamageNormal.x,
 			m_vecDamageNormal.y,
 			0.0f,
@@ -5996,8 +5996,8 @@ CPed::Flee(void)
 		} else {
 			// Range (1.0, 1.5]
 
-			double adjustedMult = (collidingThingPriorityMult - 1.0f) * 2.0f;
-			m_fRotationDest = angleToFleeEntity * (1.0 - adjustedMult) + adjustedMult * angleToFleeCollidingThing;
+			float adjustedMult = (collidingThingPriorityMult - 1.0f) * 2.0f;
+			m_fRotationDest = angleToFleeEntity * (1.0f - adjustedMult) + adjustedMult * angleToFleeCollidingThing;
 		}
 	} else {
 		m_fRotationDest = CGeneral::GetRadianAngleBetweenPoints(

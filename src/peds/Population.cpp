@@ -34,11 +34,21 @@
 #include "Clock.h"
 #include "WaterLevel.h"
 
+#ifdef PSP
+// Lively ambient pedestrian spawn/despawn annulus aligned with dynamic pspActivePedDist (52-78 m):
+// +20 m despawn margin beyond the 38-52 m creation ring so newly spawned peds enter view cleanly.
+#define MIN_CREATION_DIST		38.0f
+#define CREATION_RANGE			14.0f
+#define OFFSCREEN_CREATION_MULT	0.5f
+#define PED_REMOVE_DIST			(MIN_CREATION_DIST + CREATION_RANGE + 20.0f)
+#define PED_REMOVE_DIST_SPECIAL	(MIN_CREATION_DIST + CREATION_RANGE + 30.0f)
+#else
 #define MIN_CREATION_DIST		40.0f // not for start of the game (look at the GeneratePedsAtStartOfGame)
 #define CREATION_RANGE			10.0f // added over the MIN_CREATION_DIST.
 #define OFFSCREEN_CREATION_MULT	0.5f
 #define PED_REMOVE_DIST			(MIN_CREATION_DIST + CREATION_RANGE + 1.0f)
 #define PED_REMOVE_DIST_SPECIAL	(MIN_CREATION_DIST + CREATION_RANGE + 15.0f) // for peds with bCullExtraFarAway flag
+#endif
 
 PedGroup CPopulation::ms_pPedGroups[NUMPEDGROUPS];
 bool CPopulation::ms_bGivePedsWeapons;
@@ -408,6 +418,13 @@ PspThinMalibuCrowd(void)
 }
 #endif
 
+#ifdef PSP
+static int32 s_pspPedFailBackoff = 0;
+static int32 s_pspPedConsecFails = 0;
+static float s_pspPedBackoffX = 0.0f;
+static float s_pspPedBackoffY = 0.0f;
+#endif
+
 void
 CPopulation::Update(bool addPeds)
 {
@@ -429,7 +446,22 @@ CPopulation::Update(bool addPeds)
 			ms_nTotalPeds = ms_nNumDummy + ms_nNumEmergency + ms_nNumCop
 				+ ms_nTotalGangPeds + ms_nNumCivFemale + ms_nNumCivMale;
 			ms_nTotalPeds -= ms_nTotalCarPassengerPeds;
+#ifdef PSP
+			if (s_pspPedFailBackoff > 0) {
+				CVector p = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
+				float dx = p.x - s_pspPedBackoffX;
+				float dy = p.y - s_pspPedBackoffY;
+				if (dx*dx + dy*dy > 400.0f) {
+					s_pspPedFailBackoff = 0;
+					s_pspPedConsecFails = 0;
+				} else {
+					s_pspPedFailBackoff--;
+				}
+			}
+			if (!CCutsceneMgr::IsRunning() && addPeds && s_pspPedFailBackoff == 0) {
+#else
 			if (!CCutsceneMgr::IsRunning() && addPeds) {
+#endif
 				float pcdm = PedCreationDistMultiplier();
 				AddToPopulation(pcdm * (MIN_CREATION_DIST * TheCamera.GenerationDistMultiplier),
 					pcdm * ((MIN_CREATION_DIST + CREATION_RANGE) * TheCamera.GenerationDistMultiplier),
@@ -444,6 +476,10 @@ void
 CPopulation::GeneratePedsAtStartOfGame()
 {
 	for (int i = 0; i < 100; i++) {
+#ifdef PSP
+		if (s_pspPedFailBackoff > 0)
+			break;
+#endif
 		ms_nTotalCivPeds = ms_nNumCivFemale + ms_nNumCivMale;
 		ms_nTotalGangPeds = ms_nNumGang9 + ms_nNumGang8 + ms_nNumGang7
 			+ ms_nNumGang6 + ms_nNumGang5 + ms_nNumGang4
@@ -692,8 +728,20 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
 		bool foundCoors = !!ThePaths.GeneratePedCreationCoors(playerCentreOfWorld.x, playerCentreOfWorld.y, minDist, maxDist, minDistOffScreen, maxDistOffScreen,
 			&generatedCoors, &node1, &node2, &randomPos, nil);
 
-		if (!foundCoors)
+		if (!foundCoors){
+#ifdef PSP
+			if (++s_pspPedConsecFails >= 3) {
+				s_pspPedFailBackoff = 15;
+				s_pspPedConsecFails = 0;
+				s_pspPedBackoffX = playerCentreOfWorld.x;
+				s_pspPedBackoffY = playerCentreOfWorld.y;
+			}
+#endif
 			return;
+		}
+#ifdef PSP
+		s_pspPedConsecFails = 0;
+#endif
 
 		uint8 nodeSpawnRate = Min(ThePaths.m_pathNodes[node1].spawnRate, ThePaths.m_pathNodes[node2].spawnRate);
 		int randomRate = CGeneral::GetRandomNumber() & 0xF;
@@ -1110,6 +1158,9 @@ CPopulation::ManagePopulation(void)
 
 	// Why this code is here?! Delete temporary objects when they got too far, and convert others to "dummy" objects. (like lamp posts)
 	int objectPoolSize = CPools::GetObjectPool()->GetSize();
+#ifdef PSP
+	float objBubble = 60.0f + 20.0f * pspDynHorizonT;
+#endif
 	for (int i = objectPoolSize * frameMod32 / 32; i < objectPoolSize * (frameMod32 + 1) / 32; i++) {
 		CObject *obj = CPools::GetObjectPool()->GetSlot(i);
 		if (obj && obj->CanBeDeleted()) {
@@ -1125,7 +1176,11 @@ CPopulation::ManagePopulation(void)
 					delete obj;
 				}
 
+#ifdef PSP
+			} else if (objPlayerDist > objBubble && (obj->m_objectMatrix.GetPosition() - playerPos).Magnitude() > objBubble) {
+#else
 			} else if (objPlayerDist > 80.0f && (obj->m_objectMatrix.GetPosition() - playerPos).Magnitude() > 80.0f) {
+#endif
 				if (obj->ObjectCreatedBy != CUTSCENE_OBJECT && TestRoomForDummyObject(obj)) {
 					ConvertToDummyObject(obj);
 				}
@@ -1135,10 +1190,17 @@ CPopulation::ManagePopulation(void)
 
 	// Convert them back to real objects. Dummy objects don't have collisions, so they need to be converted.
 	int dummyPoolSize = CPools::GetDummyPool()->GetSize();
+#ifdef PSP
+	float dummyBubble = 60.0f + 20.0f * pspDynHorizonT;
+#endif
 	for (int i = dummyPoolSize * frameMod32 / 32; i < dummyPoolSize * (frameMod32 + 1) / 32; i++) {
 		CDummy *dummy = CPools::GetDummyPool()->GetSlot(i);
 		if (dummy && (dummy->m_area == CGame::currArea || dummy->m_area == AREA_EVERYWHERE)) {
+#ifdef PSP
+			if ((dummy->GetPosition() - playerPos).Magnitude() < dummyBubble)
+#else
 			if ((dummy->GetPosition() - playerPos).Magnitude() < 80.0f)
+#endif
 				ConvertToRealObject((CDummyObject*)dummy);
 		}
 	}
@@ -1170,12 +1232,17 @@ CPopulation::ManagePopulation(void)
 			else if (ped->bDeadPedInFrontOfCar && ped->m_vehicleInAccident)
 				dist = 0.0f;
 
-			if (PedCreationDistMultiplier() * (PED_REMOVE_DIST_SPECIAL * TheCamera.GenerationDistMultiplier) < dist ||
-				(!ped->bCullExtraFarAway && PedCreationDistMultiplier() * PED_REMOVE_DIST * TheCamera.GenerationDistMultiplier < dist)) {
+#ifdef PSP
+			float pedBubble = 0.72f + 0.28f * pspDynHorizonT;
+#else
+			const float pedBubble = 1.0f;
+#endif
+			if (PedCreationDistMultiplier() * (PED_REMOVE_DIST_SPECIAL * pedBubble * TheCamera.GenerationDistMultiplier) < dist ||
+				(!ped->bCullExtraFarAway && PedCreationDistMultiplier() * (PED_REMOVE_DIST * pedBubble) * TheCamera.GenerationDistMultiplier < dist)) {
 				pedIsFarAway = true;
 			}
 #ifndef EXTENDED_OFFSCREEN_DESPAWN_RANGE
-			else if (PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE) * OFFSCREEN_CREATION_MULT < dist) {
+			else if (PedCreationDistMultiplier() * ((MIN_CREATION_DIST + CREATION_RANGE) * pedBubble) * OFFSCREEN_CREATION_MULT < dist) {
 				if (CTimer::GetTimeInMilliseconds() > ped->m_nExtendedRangeTimer && !ped->GetIsOnScreen()) {
 					if (TheCamera.Cams[TheCamera.ActiveCam].Mode != CCam::MODE_SNIPER
 						&& TheCamera.Cams[TheCamera.ActiveCam].Mode != CCam::MODE_SNIPER_RUNABOUT

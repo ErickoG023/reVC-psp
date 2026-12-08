@@ -7,10 +7,17 @@
 #include "Sprite2d.h"
 #include "Timer.h"
 
+#ifdef PSP
+#define MENUHEADER_POS_X 32.0f
+#define MENUHEADER_POS_Y 12.0f
+#define MENUHEADER_HEIGHT 1.15f
+#define MENUHEADER_WIDTH 0.52f
+#else
 #define MENUHEADER_POS_X 10.0f
 #define MENUHEADER_POS_Y 10.0f
 #define MENUHEADER_HEIGHT 2.0f
 #define MENUHEADER_WIDTH 1.0f
+#endif
 
 #define MENU_X_MARGIN 10.0f
 
@@ -23,9 +30,15 @@
 #define MENULABEL_POS_X 100.0f
 #define MENULABEL_POS_Y 97.0f
 
+#ifdef PSP
+#define MENU_DEFAULT_CONTENT_X 320
+#define MENU_DEFAULT_CONTENT_Y 104
+#define MENU_DEFAULT_LINE_HEIGHT 31
+#else
 #define MENU_DEFAULT_CONTENT_X 320
 #define MENU_DEFAULT_CONTENT_Y 100
 #define MENU_DEFAULT_LINE_HEIGHT 29
+#endif
 
 #define RIGHT_ALIGNED_TEXT_RIGHT_MARGIN(xMargin) (xMargin + 30.0f)
 
@@ -48,6 +61,20 @@
 #define MENUSLIDER_SMALLEST_BAR 8.0f
 #define MENUSLIDER_BIGGEST_BAR 25.0f
 
+#ifdef PSP
+// Calibrated for 480x272 PSP screen with full-res 512 px fonts.txd & fronten1.txd.
+// Generous X scales (compensating for 16:9 ASPECT_RATIO_SCALE) prevent glyph overlap.
+#define BIGTEXT2_X_SCALE 0.72f // For FONT_STANDARD
+#define BIGTEXT2_Y_SCALE 0.92f
+#define BIGTEXT_X_SCALE 0.76f // For FONT_HEADING
+#define BIGTEXT_Y_SCALE 0.90f
+#define MEDIUMTEXT_X_SCALE 0.62f // For FONT_STANDARD
+#define MEDIUMTEXT_Y_SCALE 0.84f
+#define SMALLTEXT_X_SCALE 0.56f // For FONT_STANDARD
+#define SMALLTEXT_Y_SCALE 0.76f
+#define SMALLESTTEXT_X_SCALE 0.44f // For FONT_STANDARD
+#define SMALLESTTEXT_Y_SCALE 0.64f
+#else
 #define BIGTEXT2_X_SCALE 0.6f // For FONT_STANDARD
 #define BIGTEXT2_Y_SCALE 1.2f
 #define BIGTEXT_X_SCALE 0.6f // For FONT_HEADING
@@ -58,6 +85,7 @@
 #define SMALLTEXT_Y_SCALE 0.9f
 #define SMALLESTTEXT_X_SCALE 0.3f // For FONT_STANDARD
 #define SMALLESTTEXT_Y_SCALE 0.7f
+#endif
 
 #define LISTITEM_X_SCALE 0.4f // Only unproportional and commonly used scale for FONT_STANDARD
 #define LISTITEM_Y_SCALE 0.6f

@@ -33,7 +33,13 @@ CPointLights::InitPerFrame(void)
 	NumLights = 0;
 }
 
+#ifdef PSP
+#define MAX_DIST 16.0f
+#define PSP_MAX_POINTLIGHTS 10
+static float s_pspLightDistSq[PSP_MAX_POINTLIGHTS];
+#else
 #define MAX_DIST 22.0f
+#endif
 
 void
 CPointLights::AddLight(uint8 type, CVector coors, CVector dir, float radius, float red, float green, float blue, uint8 fogType, bool castExtraShadows)
@@ -41,6 +47,52 @@ CPointLights::AddLight(uint8 type, CVector coors, CVector dir, float radius, flo
 	CVector dist;
 	float distance;
 
+#ifdef PSP
+	if((type == LIGHT_FOGONLY || type == LIGHT_FOGONLY_ALWAYS) && CWeather::Foggyness < 0.2f)
+		return;
+	dist = coors - TheCamera.GetPosition();
+	if(Abs(dist.x) >= MAX_DIST || Abs(dist.y) >= MAX_DIST)
+		return;
+	float distSq = dist.MagnitudeSqr();
+	if(distSq >= MAX_DIST * MAX_DIST)
+		return;
+	int slot = NumLights;
+	if(slot >= PSP_MAX_POINTLIGHTS){
+		// Keep the 10 nearest lights: replace the farthest active light if closer
+		int farthest = 0;
+		float maxD = s_pspLightDistSq[0];
+		for(int k = 1; k < PSP_MAX_POINTLIGHTS; k++){
+			if(s_pspLightDistSq[k] > maxD){
+				maxD = s_pspLightDistSq[k];
+				farthest = k;
+			}
+		}
+		if(distSq >= maxD)
+			return;
+		slot = farthest;
+	}else{
+		NumLights++;
+	}
+	s_pspLightDistSq[slot] = distSq;
+	distance = Sqrt(distSq);
+	aLights[slot].type = type;
+	aLights[slot].fogType = fogType;
+	aLights[slot].coors = coors;
+	aLights[slot].dir = dir;
+	aLights[slot].radius = radius;
+	aLights[slot].castExtraShadows = castExtraShadows;
+	if(distance < MAX_DIST*0.75f){
+		aLights[slot].red = red;
+		aLights[slot].green = green;
+		aLights[slot].blue = blue;
+	}else{
+		float fade = 1.0f - (distance/MAX_DIST - 0.75f)*4.0f;
+		aLights[slot].red = red * fade;
+		aLights[slot].green = green * fade;
+		aLights[slot].blue = blue * fade;
+	}
+	return;
+#endif
 	// The check is done in some weird way in the game
 	// we're doing it a bit better here
 	if(NumLights >= NUMPOINTLIGHTS)
@@ -80,6 +132,12 @@ CPointLights::GenerateLightsAffectingObject(Const CVector *objCoors)
 	float radius, distance;
 
 	ret = 1.0f;
+#ifdef PSP
+	if(NumLights == 0)
+		return ret;
+	if((*objCoors - TheCamera.GetPosition()).MagnitudeSqr2D() > 32.0f * 32.0f)
+		return ret;
+#endif
 	for(i = 0; i < NumLights; i++){
 		if(aLights[i].type == LIGHT_FOGONLY || aLights[i].type == LIGHT_FOGONLY_ALWAYS)
 			continue;
@@ -158,6 +216,10 @@ CPointLights::RenderFogEffect(void)
 
 	if(CCutsceneMgr::IsRunning())
 		return;
+#ifdef PSP
+	if(NumLights == 0 || CWeather::Foggyness < 0.2f)
+		return;
+#endif
 
 	PUSH_RENDERGROUP("CPointLights::RenderFogEffect");
 

@@ -10,6 +10,13 @@
 #include "ZoneCull.h"
 #include "Frontend.h"
 #include "MBlur.h"
+#ifdef PSP
+#include "PointLights.h"
+#include "Camera.h"
+#include "World.h"
+#include "Vehicle.h"
+namespace rw { namespace psp { void setStaticWorldAmbient(float32 r, float32 g, float32 b); } }
+#endif
 
 RpLight *pAmbient;
 RpLight *pDirect;
@@ -68,6 +75,12 @@ SetLightsWithTimeOfDayColour(RpWorld *)
 			AmbientLightColourForFrame_PedsCarsAndObjects.blue = 1.0f;
 		}
 		RpLightSetColor(pAmbient, &AmbientLightColourForFrame);
+#ifdef PSP
+		rw::psp::setStaticWorldAmbient(
+			AmbientLightColourForFrame.red,
+			AmbientLightColourForFrame.green,
+			AmbientLightColourForFrame.blue);
+#endif
 	}
 
 	if(pDirect){
@@ -387,3 +400,82 @@ SetAmbientColours(RwRGBAReal *color)
 {
 	RpLightSetColor(pAmbient, color);
 }
+
+#if defined(PSP) && !defined(N3DS)
+static inline uint8
+pspClampLightByte(float v)
+{
+	if (v <= 0.0f) return 0;
+	if (v >= 1.0f) return 255;
+	return (uint8)(v * 255.0f + 0.5f);
+}
+
+void
+SyncPspDynamicPointLights(void)
+{
+	rw::psp::PspDynPointLight best[2];
+	float bestScore[2] = { 0.0f, 0.0f };
+	int32 count = 0;
+	int32 num = CPointLights::NumLights;
+	if (num > NUMPOINTLIGHTS) num = NUMPOINTLIGHTS;
+	const CVector &camPos = TheCamera.GetPosition();
+	CVehicle *pVeh = FindPlayerVehicle();
+	for (int32 i = 0; i < num; i++) {
+		const CRegisteredPointLight &pl = CPointLights::aLights[i];
+		// Strictly skip LIGHT_DIRECTIONAL (vehicle headlights), LIGHT_DARKEN, and fog-only lights
+		if (pl.type != CPointLights::LIGHT_POINT)
+			continue;
+		if (pl.fogType != CPointLights::FOG_NONE)
+			continue;
+		if (pl.radius <= 0.5f)
+			continue;
+		if (pl.red < 0.0f || pl.green < 0.0f || pl.blue < 0.0f)
+			continue;
+		float maxRgb = Max(pl.red, Max(pl.green, pl.blue));
+		if (maxRgb <= 0.05f)
+			continue;
+		// Skip steady player taillight/brake-light point emitters directly behind the car
+		if (pVeh && !pl.castExtraShadows && pl.green <= 0.01f && pl.blue <= 0.01f) {
+			CVector dv = pl.coors - pVeh->GetPosition();
+			if (dv.MagnitudeSqr() < 36.0f)
+				continue;
+		}
+		// Restrict to high-impact dynamic events: explosions/sirens/flares (castExtraShadows),
+		// fire/molotovs (radius ~12, warm red+green), or gunfire muzzle flashes (radius ~5, bright warm)
+		bool isFire = (pl.radius >= 11.0f && pl.radius <= 13.0f && pl.red > 0.1f && pl.green > 0.05f && pl.blue <= 0.02f);
+		bool isMuzzle = (pl.radius >= 4.0f && pl.radius <= 6.5f && pl.red > 0.5f && pl.green > 0.3f);
+		if (!pl.castExtraShadows && !isFire && !isMuzzle)
+			continue;
+		float dx = pl.coors.x - camPos.x;
+		float dy = pl.coors.y - camPos.y;
+		float dz = pl.coors.z - camPos.z;
+		float d2 = dx*dx + dy*dy + dz*dz;
+		if (d2 > 65.0f * 65.0f)
+			continue;
+		float score = (maxRgb * pl.radius) / (1.0f + d2 * 0.004f);
+		int32 slot = -1;
+		if (count < 2) {
+			slot = count++;
+		} else {
+			int32 weaker = bestScore[0] <= bestScore[1] ? 0 : 1;
+			if (score > bestScore[weaker])
+				slot = weaker;
+		}
+		if (slot >= 0) {
+			// Cap per-channel intensity <= 0.55f for smooth, non-blown-out hardware highlights
+			float r = Min(pl.red, 0.55f);
+			float g = Min(pl.green, 0.55f);
+			float b = Min(pl.blue, 0.55f);
+			best[slot].x = pl.coors.x;
+			best[slot].y = pl.coors.y;
+			best[slot].z = pl.coors.z;
+			best[slot].radius = pl.radius;
+			best[slot].col = (uint32)pspClampLightByte(r) |
+			                 ((uint32)pspClampLightByte(g) << 8) |
+			                 ((uint32)pspClampLightByte(b) << 16);
+			bestScore[slot] = score;
+		}
+	}
+	rw::psp::setDynamicPointLights(best, count);
+}
+#endif

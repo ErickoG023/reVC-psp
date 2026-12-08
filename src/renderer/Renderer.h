@@ -104,6 +104,11 @@ public:
 	static void RenderTransparentWater(void);	// keep-out polys and transparent water
 #endif
 	static void InsertEntityIntoList(CEntity *ent);
+#ifdef PSP
+	static void PspResetCutoutBatch(void);
+	static bool PspAddCutoutEntity(CEntity *ent);
+	static void PspFlushSortedCutouts(void);
+#endif
 };
 
 #endif // __GTA_RENDERER_H__

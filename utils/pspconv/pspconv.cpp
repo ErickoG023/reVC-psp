@@ -33,12 +33,54 @@ static bool gLite;	// PSP-1000: everything smaller, world textures 16 colours
 static bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
 static std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
 static int gNumConverted, gNumFailed;
+static int gNumClutterStripped, gNumFoliageHalved;
 
 static std::string
 lower(std::string s)
 {
 	for(auto &c : s) c = tolower(c);
 	return s;
+}
+
+static bool
+containsAny(const std::string &s, const char *const *words)
+{
+	for(int i = 0; words[i]; i++)
+		if(s.find(words[i]) != std::string::npos)
+			return true;
+	return false;
+}
+
+// Pure alpha-tested ground clutter textures (grass strips, weeds, flowers, shrubs,
+// ivy, kelp, reeds) stripped to a tiny transparent placeholder for PSP GE fillrate.
+static bool
+isGroundClutterTex(const std::string &texName)
+{
+	static const char *const clutterWords[] = {
+		"grasspatch", "biggrass", "dockgrass", "weed", "fern", "flower",
+		"shrub", "ivy", "kelp", "reed", "bush", "treeshad", nil
+	};
+	static const char *const keepWords[] = {
+		"hedge", "maze", "fence", "wall", "ground", "grnd", "terrain", nil
+	};
+	std::string n = lower(texName);
+	return containsAny(n, clutterWords) && !containsAny(n, keepWords);
+}
+
+// Remaining alpha-tested tree/palm foliage textures halved (>= 64px -> 50%) so
+// foliage stays resident in the PSP GE's 8 KB texture cache.
+static bool
+isFoliageTex(const std::string &texName, const std::string &txdName)
+{
+	static const char *const foliageWords[] = {
+		"palm", "leaf", "leaves", "tree", "veg", "plant", "foliage",
+		"frond", "branch", "hedge", nil
+	};
+	static const char *const foliageTxds[] = {
+		"gtatrees", "gfpalms", "dtn_veg", "vegetation", "mallplants",
+		"gf_hedge", "man_veg", nil
+	};
+	return containsAny(lower(texName), foliageWords) || containsAny(lower(txdName), foliageTxds);
 }
 
 static bool
@@ -89,14 +131,14 @@ maxSizeFor(const std::string &txdName)
 		return gWorldMax;
 	}
 	if(n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
-	   n == "news.txd" || n == "outro.txd")
-		return 256;	// loading screens
-	if(n.find("font") == 0)
-		return 256;
+	   n.find("title") == 0 || n == "news.txd" || n == "outro.txd")
+		return 512;	// full-res 16:9 loading screens (up to PSP GE 512 px max)
+	if(n.find("font") == 0 || n.find("pager") == 0)
+		return 512;	// crisp native font atlases
 	if(n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos)
-		return 256;
+		return 512;
 	if(n == "hud.txd" || n == "misc.txd")
-		return 128;
+		return 512;
 	if(n == "particle.txd")
 		return 64;
 	if(n.find("lod") != std::string::npos)
@@ -107,6 +149,10 @@ maxSizeFor(const std::string &txdName)
 static int
 palettizeFor(const std::string &txdName)
 {
+	std::string n = lower(txdName);
+	if(!gLite && (n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
+	   n.find("title") == 0 || n == "news.txd" || n == "outro.txd"))
+		return 0;	// full 16-bit RGB565 for smooth gradient loading screens (unloaded after load)
 	if(isUiTxd(txdName) || isCutsceneCharTxd(txdName))
 		return 1;
 	if(gLite)
@@ -211,7 +257,30 @@ convertTxd(const uint8 *data, uint32 size, const std::string &name, std::vector<
 			gNumFailed++;
 			continue;
 		}
-		Raster *n = psp::rasterFromImageEx(img, maxSize, pal, 1);
+		int texMax = maxSize;
+		bool hasAlpha = img->hasAlpha() != 0;
+		if(!isUiTxd(name) && !isCutsceneCharTxd(name) && hasAlpha){
+			if(isGroundClutterTex(tex->name)){
+				// Replace pure alpha-tested ground clutter with a 16x16 fully transparent
+				// placeholder so vanilla PC 1.0 .dff lookups remain valid with zero overdraw.
+				img->destroy();
+				img = Image::create(16, 16, 32);
+				img->allocate();
+				memset(img->pixels, 0, img->height * img->stride);
+				texMax = 16;
+				gNumClutterStripped++;
+			}else if(isFoliageTex(tex->name, name)){
+				int curMax = img->width > img->height ? img->width : img->height;
+				if(curMax >= 64){
+					int half = curMax / 2;
+					if(half < 32) half = 32;
+					if(half < texMax)
+						texMax = half;
+					gNumFoliageHalved++;
+				}
+			}
+		}
+		Raster *n = psp::rasterFromImageEx(img, texMax, pal, 1);
 		img->destroy();
 		if(n == nil){
 			gNumFailed++;
@@ -357,8 +426,12 @@ main(int argc, char *argv[])
 		return 1;
 	}
 	std::string src = argv[1], dst = argv[2];
+	bool uiOnly = false;
 	if(argc > 3){
-		if(lower(argv[3]) == "lite"){
+		if(lower(argv[3]) == "ui"){
+			uiOnly = true;
+			printf("UI-only mode: converting splash, font, frontend, and HUD TXDs at full 512 px\n");
+		}else if(lower(argv[3]) == "lite"){
 			gLite = true;
 			gWorldMax = 64;
 			printf("PSP-1000 lite data: world textures 64 px, 16 colours\n");
@@ -400,12 +473,21 @@ main(int argc, char *argv[])
 		"txd/SPLASH1.TXD", "txd/SPLASH2.TXD", "txd/SPLASH3.TXD",
 		nil
 	};
-	for(int i = 0; loose[i]; i++)
+	for(int i = 0; loose[i]; i++){
+		if(uiOnly){
+			std::string rel = loose[i];
+			size_t slash = rel.rfind('/');
+			std::string base = slash != std::string::npos ? rel.substr(slash + 1) : rel;
+			if(!isUiTxd(base) || lower(base) == "misc.txd")
+				continue;
+		}
 		convertLooseTxd(src, dst, loose[i]);
+	}
 
-	if(!convertImg(src, dst))
+	if(!uiOnly && !convertImg(src, dst))
 		return 1;
 
-	printf("done: %d textures converted, %d failed\n", gNumConverted, gNumFailed);
+	printf("done: %d textures converted (%d clutter stripped, %d foliage halved), %d failed\n",
+		gNumConverted, gNumClutterStripped, gNumFoliageHalved, gNumFailed);
 	return 0;
 }

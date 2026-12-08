@@ -11,6 +11,7 @@
 
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+namespace rw { namespace psp { extern bool32 skipColorClear; } }
 #endif
 #include "main.h"
 #include "CdStream.h"
@@ -214,7 +215,12 @@ DoRWStuffStartOfFrame(int16 TopRed, int16 TopGreen, int16 TopBlue, int16 BottomR
 	CDraw::CalculateAspectRatio();
 	CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
 	CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
+#ifdef PSP
+	rw::psp::skipColorClear = false;
+	RwCameraClear(Scene.camera, &TopColor.rwRGBA, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
+#else
 	RwCameraClear(Scene.camera, &TopColor.rwRGBA, CLEARMODE);
+#endif
 
 	if(!RsCameraBeginUpdate(Scene.camera))
 		return false;
@@ -233,7 +239,15 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
 	CDraw::CalculateAspectRatio();
 	CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
 	CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
+#ifdef PSP
+	// Outdoor sky dome + horizon cover 100% of screen pixels: clear depth only
+	// to save eDRAM write bandwidth; keep color clear active in interiors & menus.
+	bool outdoorSky = (CGame::currArea == AREA_MAIN_MAP && !FrontEndMenuManager.m_bMenuActive);
+	rw::psp::skipColorClear = outdoorSky;
+	RwCameraClear(Scene.camera, &gColourTop, outdoorSky ? rwCAMERACLEARZ : (rwCAMERACLEARIMAGE | rwCAMERACLEARZ));
+#else
 	RwCameraClear(Scene.camera, &gColourTop, CLEARMODE);
+#endif
 
 	if(!RsCameraBeginUpdate(Scene.camera))
 		return false;
@@ -703,8 +717,17 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 		CSprite2d::InitPerFrame();
 		CFont::InitPerFrame();
 		DefinedState();
+		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 		RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
+#ifdef PSP
+		// Pure black full-bleed backdrop + full-screen 480x272 16:9 splash with
+		// 1 px overscan (scissored cleanly to 480x272) so no left-edge sliver appears.
+		CSprite2d::DrawRect(CRect(-1.0f, -1.0f, SCREEN_WIDTH + 1.0f, SCREEN_HEIGHT + 1.0f), CRGBA(0, 0, 0, 255));
+		splash->Draw(CRect(-1.0f, -1.0f, SCREEN_WIDTH + 1.0f, SCREEN_HEIGHT + 1.0f), CRGBA(255, 255, 255, 255),
+			0.001f, 0.001f, 0.999f, 0.001f, 0.001f, 0.999f, 0.999f, 0.999f);
+#else
 		splash->Draw(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(255, 255, 255, 255));
+#endif
 
 		if(str1){
 			NumberOfChunksLoaded += 1;
@@ -732,7 +755,8 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 
 			CSprite2d::DrawRect(CRect(hpos, top, hpos+length, bottom), CRGBA(155, 50, 125, 255));
 
-			length *= NumberOfChunksLoaded/TOTALNUMCHUNKS;
+			float progress = Clamp(NumberOfChunksLoaded / TOTALNUMCHUNKS, 0.0f, 1.0f);
+			length *= progress;
 			CSprite2d::DrawRect(CRect(hpos, top, hpos+length, bottom), CRGBA(255, 150, 225, 255));
 
 			// this is done by the game but is unused
@@ -782,10 +806,18 @@ LoadingIslandScreen(const char *levelName)
 	CSprite2d::InitPerFrame();
 	CFont::InitPerFrame();
 	DefinedState();
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
 	CRGBA col = CRGBA(255, 255, 255, 255);
 	CRGBA col2 = CRGBA(0, 0, 0, 255);
+#ifdef PSP
+	CSprite2d::DrawRect(CRect(-1.0f, -1.0f, SCREEN_WIDTH + 1.0f, SCREEN_HEIGHT + 1.0f), col2);
+	splash->Draw(CRect(-1.0f, -1.0f, SCREEN_WIDTH + 1.0f, SCREEN_HEIGHT + 1.0f), col,
+		0.001f, 0.001f, 0.999f, 0.001f, 0.001f, 0.999f, 0.999f, 0.999f);
+#else
 	CSprite2d::DrawRect(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), col2);
 	splash->Draw(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), col, col, col, col);
+#endif
 	CFont::DrawFonts();
 	DoRWStuffEndOfFrame();
 }
@@ -1410,26 +1442,66 @@ RenderScene(void)
 #endif
 	CClouds::Render();
 	DoRWRenderHorizon();
+#ifdef PSP
+	unsigned int pspR0 = pspTimeUs();
+#endif
 	CRenderer::RenderRoads();
+#ifdef PSP
+	pspPerfAccum.rRoads += pspTimeUs() - pspR0;
+#endif
 	CCoronas::RenderReflections();
 	LAP(8);
+#ifdef PSP
+	pspR0 = pspTimeUs();
+#endif
 	CRenderer::RenderEverythingBarRoads();
+#ifdef PSP
+	pspPerfAccum.rBldg += pspTimeUs() - pspR0;
+#endif
 	LAP(9);
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
+#ifdef PSP
+	pspR0 = pspTimeUs();
+#endif
 	CWaterLevel::RenderWater();
+#ifdef PSP
+	pspPerfAccum.rWater += pspTimeUs() - pspR0;
+#endif
 	LAP(10);
+#ifdef PSP
+	pspR0 = pspTimeUs();
+#endif
 	CRenderer::RenderBoats();
 	CRenderer::RenderFadingInUnderwaterEntities();
+#ifdef PSP
+	pspPerfAccum.rFade += pspTimeUs() - pspR0;
+#endif
 	LAP(11);
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
+#ifdef PSP
+	pspR0 = pspTimeUs();
+#endif
 	CWaterLevel::RenderTransparentWater();
+#ifdef PSP
+	pspPerfAccum.rWater += pspTimeUs() - pspR0;
+#endif
 	LAP(10);
 	CRenderer::RenderFadingInEntities();
 	LAP(11);
 #undef LAP
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
+#ifdef PSP
+	pspR0 = pspTimeUs();
+#endif
 	CWeather::RenderRainStreaks();
+#ifdef PSP
+	pspPerfAccum.rFx += pspTimeUs() - pspR0;
+	pspR0 = pspTimeUs();
+#endif
 	CCoronas::RenderSunReflection();
+#ifdef PSP
+	pspPerfAccum.rCorona += pspTimeUs() - pspR0;
+#endif
 	POP_RENDERGROUP();
 }
 
@@ -1464,19 +1536,38 @@ RenderEffects(void)
 #else
 #define LAP(n)
 #endif
+#ifdef PSP
+	unsigned int pspFx0 = pspTimeUs();
+#endif
 	CGlass::Render();
 	CWaterCannons::Render();
 	CSpecialFX::Render();
 	CRopes::Render();
+#ifdef PSP
+	pspPerfAccum.rFx += pspTimeUs() - pspFx0;
+	pspFx0 = pspTimeUs();
+#endif
 	LAP(15);
 	CShadows::RenderStaticShadows();
 	CShadows::RenderStoredShadows();
+#ifdef PSP
+	pspPerfAccum.rShad += pspTimeUs() - pspFx0;
+	pspFx0 = pspTimeUs();
+#endif
 	LAP(12);
 	CSkidmarks::Render();
 	CAntennas::Render();
 	CRubbish::Render();
+#ifdef PSP
+	pspPerfAccum.rFx += pspTimeUs() - pspFx0;
+	pspFx0 = pspTimeUs();
+#endif
 	LAP(15);
 	CCoronas::Render();
+#ifdef PSP
+	pspPerfAccum.rCorona += pspTimeUs() - pspFx0;
+	pspFx0 = pspTimeUs();
+#endif
 	LAP(13);
 	CParticle::Render();
 	LAP(14);
@@ -1486,6 +1577,9 @@ RenderEffects(void)
 	CPointLights::RenderFogEffect();
 	CMovingThings::Render();
 	CRenderer::RenderFirstPersonVehicle();
+#ifdef PSP
+	pspPerfAccum.rFx += pspTimeUs() - pspFx0;
+#endif
 	POP_RENDERGROUP();
 }
 
@@ -1679,6 +1773,10 @@ pspRender2dStuff(void)
 }
 #endif
 
+#if defined(PSP) && !defined(N3DS)
+extern uint32 pspMainRunUs(void);
+#endif
+
 void
 Idle(void *arg)
 {
@@ -1694,14 +1792,31 @@ Idle(void *arg)
 	CPointLights::InitPerFrame();
 
 	tbStartTimer(0, "CGame::Process");
+#if defined(PSP) && !defined(N3DS)
+	uint32 pspLogic0 = sceKernelGetSystemTimeLow();
+	uint32 pspLogicRun0 = pspMainRunUs();
+#endif
 	CGame::Process();
 	tbEndTimer("CGame::Process");
 	POP_MEMID();
 	PROF_END(0);
 
 	tbStartTimer(0, "DMAudio.Service");
+#ifdef PSP
+	unsigned int pspAud0 = pspTimeUs();
+#endif
 	DMAudio.Service();
+#ifdef PSP
+	pspPerfAccum.lAudio += pspTimeUs() - pspAud0;
+#endif
 	tbEndTimer("DMAudio.Service");
+#if defined(PSP) && !defined(N3DS)
+	uint32 pspLogicUs = sceKernelGetSystemTimeLow() - pspLogic0;
+	uint32 pspLogicRunUs = pspMainRunUs() - pspLogicRun0;
+	rw::psp::frameRecordLogicUs(pspLogicUs);
+	pspPerfAccum.lTotal += pspLogicUs;
+	pspPerfAccum.lCpuRun += pspLogicRunUs;
+#endif
 
 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){
 		WANT_TO_LOAD = false;
@@ -1747,11 +1862,30 @@ Idle(void *arg)
 		CRenderer::ConstructRenderList();
 		tbEndTimer("CnstrRenderList");
 #ifdef PSP
-		pspProf[30] += sceKernelGetSystemTimeLow() - pspRl0;	// (spike log only)
+		{
+			uint32 pspVisUs = sceKernelGetSystemTimeLow() - pspRl0;
+			pspProf[30] += pspVisUs;	// (spike log only)
+#ifndef N3DS
+			rw::psp::frameRecordVisUs(pspVisUs);
+#endif
+		}
 #endif
 
 		tbStartTimer(0, "PreRender");
+#ifdef PSP
+		unsigned int pspPre0 = pspTimeUs();
+#endif
 		CRenderer::PreRender();
+#if defined(PSP) && !defined(N3DS)
+		{
+			extern void SyncPspDynamicPointLights(void);
+			SyncPspDynamicPointLights();
+		}
+#endif
+#ifdef PSP
+		// Exclude DoRWStuffStartOfFrame_Horizon()'s presentPending() GE/vblank wait from Fx:
+		pspPerfAccum.rFx += pspTimeUs() - pspPre0;
+#endif
 		tbEndTimer("PreRender");
 		PROF_END(1);
 
@@ -1805,6 +1939,7 @@ Idle(void *arg)
 		PROF_END(3);
 		tbStartTimer(0, "RenderMotionBlur");
 #if defined(PSP)
+		unsigned int pspMb0 = pspTimeUs();
 		{
 			extern void pspMotionBlurFrame(void);
 			pspMotionBlurFrame();	// before the colour filter and the HUD
@@ -1813,12 +1948,17 @@ Idle(void *arg)
 		TheCamera.RenderMotionBlur();
 		tbEndTimer("RenderMotionBlur");
 #ifdef PSP
+		pspPerfAccum.rFx += pspTimeUs() - pspMb0;
 		{ unsigned int t_ = sceKernelGetSystemTimeLow(); pspProf[24] += t_ - pspProfT; pspProfT = t_; }
 #endif
 
 		tbStartTimer(0, "Render2dStuff");
 #ifdef PSP
-		pspRender2dStuff();
+		{
+			unsigned int psp2d0 = pspTimeUs();
+			pspRender2dStuff();
+			pspPerfAccum.r2D += pspTimeUs() - psp2d0;
+		}
 #else
 		Render2dStuff();
 #endif
@@ -1832,11 +1972,20 @@ Idle(void *arg)
 		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, DEFAULT_ASPECT_RATIO);
 #endif
 		CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
+#ifdef PSP
+		rw::psp::skipColorClear = false;
+		RwCameraClear(Scene.camera, &gColourTop, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
+#else
 		RwCameraClear(Scene.camera, &gColourTop, CLEARMODE);
+#endif
 		if(!RsCameraBeginUpdate(Scene.camera))
 			goto popret;
 	}
 
+#ifdef PSP
+	unsigned int pspPost2d0;
+	pspPost2d0 = pspTimeUs();
+#endif
 	tbStartTimer(0, "RenderMenus");
 	RenderMenus();
 	tbEndTimer("RenderMenus");
@@ -1853,6 +2002,9 @@ Idle(void *arg)
 	tbStartTimer(0, "Render2dStuff-Fade");
 	Render2dStuffAfterFade();
 	tbEndTimer("Render2dStuff-Fade");
+#ifdef PSP
+	pspPerfAccum.r2D += pspTimeUs() - pspPost2d0;
+#endif
 	// CCredits::Render(); // They added it to function above and also forgot it here
 #ifdef XBOX_MESSAGE_SCREEN
 	FrontEndMenuManager.DrawOverlays();
@@ -1890,7 +2042,12 @@ FrontendIdle(void)
 
 	CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
 	CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
+#ifdef PSP
+	rw::psp::skipColorClear = false;
+	RwCameraClear(Scene.camera, &gColourTop, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
+#else
 	RwCameraClear(Scene.camera, &gColourTop, CLEARMODE);
+#endif
 	if(!RsCameraBeginUpdate(Scene.camera))
 		return;
 

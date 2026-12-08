@@ -186,11 +186,20 @@ bool CMenuManager::m_bSaveWasSuccessful = false;
 wchar* CMenuManager::m_pDialogText = nil;
 #endif
 
+#ifdef PSP
+#define SET_FONT_FOR_MENU_HEADER \
+	CFont::SetRightJustifyOn(); \
+	CFont::SetRightJustifyWrap(24.0f); \
+	CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING)); \
+	CFont::SetScale(MENU_X(MENUHEADER_WIDTH), MENU_Y(MENUHEADER_HEIGHT)); \
+	CFont::SetDropShadowPosition(0);
+#else
 #define SET_FONT_FOR_MENU_HEADER \
 	CFont::SetRightJustifyOn(); \
 	CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING)); \
 	CFont::SetScale(MENU_X(MENUHEADER_WIDTH), MENU_Y(MENUHEADER_HEIGHT)); \
 	CFont::SetDropShadowPosition(0);
+#endif
 
 #define SET_FONT_FOR_LIST_ITEM \
 	CFont::SetRightJustifyOff(); \
@@ -472,12 +481,20 @@ CMenuManager::CMenuManager()
 	m_PrefsMusicVolume = 49;
 	m_PrefsRadioStation = 0;
 	m_PrefsStereoMono = 1;
+#ifdef PSP
+	m_PrefsBrightness = 288;
+#else
 	m_PrefsBrightness = 256;
+#endif
 	m_PrefsLOD = CRenderer::ms_lodDistScale;
 	m_KeyPressedCode = -1;
 	m_bFrontEnd_ReloadObrTxtGxt = false;
 	m_PrefsMP3BoostVolume = 0;
+#ifdef PSP
+	m_PrefsShowSubtitles = 1;
+#else
 	m_PrefsShowSubtitles = 0;
+#endif
 	m_PrefsShowLegends = 1;
 #ifdef ASPECT_RATIO_SCALE
 	m_PrefsUseWideScreen = AR_AUTO;
@@ -1024,11 +1041,20 @@ CMenuManager::DrawStandardMenus(bool activeScreen)
 #endif
 
 		SET_FONT_FOR_MENU_HEADER
+#ifdef PSP
+		float headerX = Min(SCREEN_STRETCH_FROM_RIGHT(MENUHEADER_POS_X), 456.0f);
+		CFont::SetColor(CRGBA(30, 30, 30, FadeIn(255)));
+		CFont::PrintString(headerX - MENU_X(4.f), SCREEN_SCALE_Y(MENUHEADER_POS_Y + 4.f), pageName);
+
+		CFont::SetColor(CRGBA(HEADER_COLOR.r, HEADER_COLOR.g, HEADER_COLOR.b, FadeIn(255)));
+		CFont::PrintString(headerX, SCREEN_SCALE_Y(MENUHEADER_POS_Y), pageName);
+#else
 		CFont::SetColor(CRGBA(30, 30, 30, FadeIn(255)));
 		CFont::PrintString(SCREEN_STRETCH_FROM_RIGHT(MENUHEADER_POS_X) - MENU_X(7.f), SCREEN_SCALE_Y(MENUHEADER_POS_Y + 7.f), pageName);
 
 		CFont::SetColor(CRGBA(HEADER_COLOR.r, HEADER_COLOR.g, HEADER_COLOR.b, FadeIn(255)));
 		CFont::PrintString(SCREEN_STRETCH_FROM_RIGHT(MENUHEADER_POS_X), SCREEN_SCALE_Y(MENUHEADER_POS_Y), pageName);
+#endif
 	}
 
 	// Label
@@ -1039,7 +1065,11 @@ CMenuManager::DrawStandardMenus(bool activeScreen)
 		CFont::SetFontStyle(FONT_LOCALE(FONT_STANDARD));
 		CFont::SetScale(MENU_X(BIGTEXT2_X_SCALE), MENU_Y(BIGTEXT2_Y_SCALE));
 		CFont::SetRightJustifyOff();
-		CFont::SetDropShadowPosition(2);
+	#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
+	CFont::SetDropShadowPosition(2);
+#endif
 		CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 		CFont::SetColor(CRGBA(LABEL_COLOR.r, LABEL_COLOR.g, LABEL_COLOR.b, FadeIn(255)));
 
@@ -1112,7 +1142,11 @@ CMenuManager::DrawStandardMenus(bool activeScreen)
 			} else {
 				CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
 				CFont::SetScale(MENU_X(BIGTEXT_X_SCALE), MENU_Y(BIGTEXT_Y_SCALE));
-				CFont::SetDropShadowPosition(2);
+			#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
+	CFont::SetDropShadowPosition(2);
+#endif
 				CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 				CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
 			}
@@ -2210,7 +2244,11 @@ CMenuManager::DrawControllerSetupScreen()
 	CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
 	CFont::SetScale(MENU_X(MENUACTION_SCALE_MULT), MENU_Y(MENUACTION_SCALE_MULT));
 	CFont::SetRightJustifyOff();
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 	CFont::PrintString(MENU_X_LEFT_ALIGNED(CONTSETUP_COLUMN_2_X), MENU_Y(CONTSETUP_LIST_TOP), TheText.Get("FET_CFT"));
 	CFont::PrintString(MENU_X_LEFT_ALIGNED(CONTSETUP_COLUMN_3_X), MENU_Y(CONTSETUP_LIST_TOP), TheText.Get("FET_CCR"));
@@ -2304,7 +2342,11 @@ CMenuManager::DrawControllerSetupScreen()
 	CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
 	CFont::SetScale(MENU_X(BIGTEXT_X_SCALE), MENU_Y(BIGTEXT_Y_SCALE));
 	CFont::SetRightJustifyOn();
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 	CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
 	CFont::PrintString(MENU_X_RIGHT_ALIGNED(CONTSETUP_BACK_RIGHT - 2.0f), SCREEN_SCALE_FROM_BOTTOM(CONTSETUP_BACK_BOTTOM - 4.0f), TheText.Get("FEDS_TB"));
@@ -2563,21 +2605,23 @@ CMenuManager::DrawBackground(bool transitionCall)
 		AsciiToUnicode("a", at);
 		CRGBA red(230, 20, 20, FadeIn(255));
 		CFont::SetBackgroundOff();
-		CFont::SetScale(SCREEN_SCALE_X(0.55f), SCREEN_SCALE_Y(1.1f));
+		CFont::SetPropOn();
+		CFont::SetRightJustifyWrap(0.0f);
+		CFont::SetScale(SCREEN_SCALE_X(0.42f), SCREEN_SCALE_Y(0.84f));
 		CFont::SetFontStyle(FONT_STANDARD);
 		CFont::SetDropShadowPosition(0);
 		CFont::SetColor(red);
-		float right = SCREEN_WIDTH - SCREEN_SCALE_X(12.0f);
-		float top = SCREEN_SCALE_FROM_BOTTOM(30.0f);
+		float right = Min(SCREEN_WIDTH - 20.0f, 460.0f);
+		float top = SCREEN_SCALE_FROM_BOTTOM(26.0f);
 		float w = CFont::GetStringWidth(credit, true);
 		CFont::SetRightJustifyOn();
 		CFont::PrintString(right, top, credit);
 		// the '@'
 		float aw = CFont::GetStringWidth(at, true);
-		float r = SCREEN_SCALE_Y(7.0f);		// ring radius
-		float th = SCREEN_SCALE_Y(1.3f);	// ring thickness
+		float r = SCREEN_SCALE_Y(5.5f);		// ring radius
+		float th = SCREEN_SCALE_Y(1.1f);	// ring thickness
 		float cx = right - w - SCREEN_SCALE_X(1.0f) - r;
-		float cy = top + SCREEN_SCALE_Y(11.5f);
+		float cy = top + SCREEN_SCALE_Y(9.0f);
 		CFont::SetRightJustifyOff();
 		CFont::PrintString(cx - aw/2.0f, top, at);
 		CFont::DrawFonts();
@@ -2722,7 +2766,11 @@ CMenuManager::DrawPlayerSetupScreen(bool activeScreen)
 	} else {
 		CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
 	}
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 	CFont::SetScale(MENU_X(MENUACTION_SCALE_MULT), MENU_Y(MENUACTION_SCALE_MULT));
 	CFont::SetRightJustifyOn();
@@ -2990,7 +3038,11 @@ CMenuManager::DrawPlayerSetupScreen(bool activeScreen)
 	CFont::SetScale(MENU_X(BIGTEXT_X_SCALE), MENU_Y(BIGTEXT_Y_SCALE));
 	CFont::SetRightJustifyOn();
 	CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 
 	// Back button
@@ -3180,7 +3232,11 @@ CMenuManager::LoadSettings()
 
 	int32 prevLang = m_PrefsLanguage;
 	MousePointerStateHelper.bInvertVertically = true;
+#ifdef PSP
+	CMBlur::BlurOn = true;
+#else
 	CMBlur::BlurOn = false;
+#endif
 
 	// 50 is silly
 	char headerText[50];
@@ -3416,7 +3472,11 @@ CMenuManager::SmallMessageScreen(const char* text)
 	CFont::SetCentreSize(SCREEN_SCALE_X(430.0f));
 	CFont::SetCentreOn();
 	CFont::SetColor(CRGBA(LABEL_COLOR.r, LABEL_COLOR.g, LABEL_COLOR.b, FadeIn(255)));
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 	CFont::SetScale(SCREEN_SCALE_X(SMALLTEXT_X_SCALE), SCREEN_SCALE_Y(SMALLTEXT_Y_SCALE));
 	
@@ -3553,7 +3613,11 @@ CMenuManager::PrintStats()
 		}
 	}
 	CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 	CFont::SetCentreOn();
 	CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
@@ -5092,13 +5156,21 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
 				        DMAudio.PlayFrontEndTrack(m_PrefsRadioStation, TRUE);
 					SaveSettings();
 				} else if (m_nCurrScreen == MENUPAGE_DISPLAY_SETTINGS) {
-					m_PrefsBrightness = 256;
+				#ifdef PSP
+	m_PrefsBrightness = 288;
+#else
+	m_PrefsBrightness = 256;
+#endif
 					m_PrefsLOD = 1.2f;
 #ifdef LEGACY_MENU_OPTIONS
 					m_PrefsVsync = true;
 #endif
 					CRenderer::ms_lodDistScale = m_PrefsLOD;
+#ifdef PSP
+					m_PrefsShowSubtitles = true;
+#else
 					m_PrefsShowSubtitles = false;
+#endif
 #ifdef ASPECT_RATIO_SCALE
 					m_PrefsUseWideScreen = AR_AUTO;
 #else
@@ -5110,7 +5182,11 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
 					m_PrefsRadarMode = 0;
 					m_PrefsShowHud = true;
 					m_nDisplayVideoMode = m_nPrefsVideoMode;
+#ifdef PSP
+					CMBlur::BlurOn = true;
+#else
 					CMBlur::BlurOn = false;
+#endif
 #ifdef CUSTOM_FRONTEND_OPTIONS
 					extern void RestoreDefGraphics(int8);
 					extern void RestoreDefDisplay(int8);
@@ -5631,7 +5707,11 @@ CMenuManager::DrawOverlays(void)
 	CFont::SetCentreSize(SCREEN_SCALE_X(380.0f));
 	CFont::SetCentreOn();
 	CFont::SetColor(CRGBA(LABEL_COLOR.r, LABEL_COLOR.g, LABEL_COLOR.b, 255));
+#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
 	CFont::SetDropShadowPosition(2);
+#endif
 	CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 	// Both of those are 0.9 on Xbox, which is ofcouse wrong...
 	CFont::SetScale(SCREEN_SCALE_X(BIGTEXT_X_SCALE), SCREEN_SCALE_Y(BIGTEXT_Y_SCALE));
@@ -6110,7 +6190,11 @@ CMenuManager::PrintMap(void)
 		CFont::SetRightJustifyWrap(MENU_X_LEFT_ALIGNED(84.0f));
 		CFont::SetBackGroundOnlyTextOff();
 		CFont::SetColor(CRGBA(LABEL_COLOR.r, LABEL_COLOR.g, LABEL_COLOR.b, FadeIn(255)));
-		CFont::SetDropShadowPosition(2);
+	#ifdef PSP
+	CFont::SetDropShadowPosition(1);
+#else
+	CFont::SetDropShadowPosition(2);
+#endif
 		CFont::SetDropColor(CRGBA(0, 0, 0, FadeIn(255)));
 		CFont::SetCentreOn();
 		CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));

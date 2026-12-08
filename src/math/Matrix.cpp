@@ -1,4 +1,7 @@
 #include "common.h"
+#if defined(PSP) && !defined(N3DS)
+namespace rw { extern bool32 matrixMultVfpuOk; }
+#endif
 
 CMatrix::CMatrix(void)
 {
@@ -466,6 +469,48 @@ CMatrix
 operator*(const CMatrix &m1, const CMatrix &m2)
 {
 	CMatrix out;
+#if defined(PSP) && !defined(N3DS)
+	// Reuse the boot-verified PSP VFPU multiply (lv.s/sv.s: alignment-safe,
+	// respects vector_unit=0 via rw::matrixMultVfpuOk).
+	if(rw::matrixMultVfpuOk){
+		__asm__ volatile(
+			"lv.s S100,  0(%2)\n" "lv.s S101,  4(%2)\n" "lv.s S102,  8(%2)\n"
+			"lv.s S110, 16(%2)\n" "lv.s S111, 20(%2)\n" "lv.s S112, 24(%2)\n"
+			"lv.s S120, 32(%2)\n" "lv.s S121, 36(%2)\n" "lv.s S122, 40(%2)\n"
+			"lv.s S130, 48(%2)\n" "lv.s S131, 52(%2)\n" "lv.s S132, 56(%2)\n"
+			"lv.s S000,  0(%1)\n" "lv.s S001,  4(%1)\n" "lv.s S002,  8(%1)\n"
+			"lv.s S010, 16(%1)\n" "lv.s S011, 20(%1)\n" "lv.s S012, 24(%1)\n"
+			"lv.s S020, 32(%1)\n" "lv.s S021, 36(%1)\n" "lv.s S022, 40(%1)\n"
+			"lv.s S030, 48(%1)\n" "lv.s S031, 52(%1)\n" "lv.s S032, 56(%1)\n"
+			"vscl.t C200, C100, S000\n"
+			"vscl.t C210, C100, S010\n"
+			"vscl.t C220, C100, S020\n"
+			"vscl.t C230, C100, S030\n"
+			"vscl.t C300, C110, S001\n"
+			"vscl.t C310, C110, S011\n"
+			"vscl.t C320, C110, S021\n"
+			"vscl.t C330, C110, S031\n"
+			"vadd.t C200, C200, C300\n"
+			"vadd.t C210, C210, C310\n"
+			"vadd.t C220, C220, C320\n"
+			"vadd.t C230, C230, C330\n"
+			"vscl.t C300, C120, S002\n"
+			"vscl.t C310, C120, S012\n"
+			"vscl.t C320, C120, S022\n"
+			"vscl.t C330, C120, S032\n"
+			"vadd.t C200, C200, C300\n"
+			"vadd.t C210, C210, C310\n"
+			"vadd.t C220, C220, C320\n"
+			"vadd.t C230, C230, C330\n"
+			"vadd.t C230, C230, C130\n"
+			"sv.s S200,  0(%0)\n" "sv.s S201,  4(%0)\n" "sv.s S202,  8(%0)\n"
+			"sv.s S210, 16(%0)\n" "sv.s S211, 20(%0)\n" "sv.s S212, 24(%0)\n"
+			"sv.s S220, 32(%0)\n" "sv.s S221, 36(%0)\n" "sv.s S222, 40(%0)\n"
+			"sv.s S230, 48(%0)\n" "sv.s S231, 52(%0)\n" "sv.s S232, 56(%0)\n"
+			: : "r"(&out.f[0][0]), "r"(&m2.f[0][0]), "r"(&m1.f[0][0]) : "memory");
+		return out;
+	}
+#endif
 #ifdef GTA_PS2
 	// TODO(PS2) don't trash fields
 	__asm__ __volatile__("\n\

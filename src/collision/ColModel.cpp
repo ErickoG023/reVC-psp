@@ -100,7 +100,7 @@ CColModel::GetLinkSlot(void) const
 CColGrid*
 CColModel::BuildGrid(void)
 {
-	if(numTriangles < 48)
+	if(numTriangles < 24)
 		return nil;
 	float minx = boundingBox.min.x, miny = boundingBox.min.y;
 	float ex = boundingBox.max.x - minx, ey = boundingBox.max.y - miny;
@@ -115,7 +115,9 @@ CColModel::BuildGrid(void)
 	g->numCells = w*h;
 	g->numTris = numTriangles;
 	g->triangles = triangles;
-	uint8 *cellOf = (uint8*)RwMalloc(numTriangles);
+	static uint8 s_cellOfScratch[8192];
+	bool usedHeap = (uint32)numTriangles > sizeof(s_cellOfScratch);
+	uint8 *cellOf = usedHeap ? (uint8*)RwMalloc(numTriangles) : s_cellOfScratch;
 	if(cellOf == nil){
 		RwFree(g);
 		return nil;
@@ -153,7 +155,8 @@ CColModel::BuildGrid(void)
 		fill[c] = g->start[c];
 	for(int i = 0; i < numTriangles; i++)
 		g->tris[fill[cellOf[i]]++] = i;
-	RwFree(cellOf);
+	if(usedHeap)
+		RwFree(cellOf);
 	return g;
 }
 #endif

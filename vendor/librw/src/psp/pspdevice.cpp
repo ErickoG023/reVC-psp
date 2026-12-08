@@ -45,10 +45,20 @@ extern "C" {
 // update, including the ones inside sceGu).
 static uint32_t listBegin, listEndAddr;	// the frame list, cached addresses
 static uint32_t wbFrom;	// written back up to here
-static uint32_t wbHold;	// sceGuGetMemory data from here on may still be filled in
 static bool listCached;
 
 static inline uint32_t cachedAddr(const void *p) { return (uint32_t)(uintptr_t)p & ~0x40000000u; }
+
+// sceGuClear writes clear vertices into the command list AFTER sceGuGetMemory moves gu_list->current;
+// rewind wbFrom to pre so the next GE stall/finish linearly flushes those clear vertices to RAM.
+static inline void
+guClearTracked(int flags)
+{
+	uint32_t pre = cachedAddr(gu_list->current);
+	sceGuClear(flags);
+	if(listCached && pre < wbFrom)
+		wbFrom = pre;
+}
 
 extern "C" int
 __wrap_sceGeListUpdateStallAddr(int qid, void *stall)
@@ -56,7 +66,6 @@ __wrap_sceGeListUpdateStallAddr(int qid, void *stall)
 	uint32_t to = cachedAddr(stall);
 	if(listCached && to > listBegin && to <= listEndAddr){
 		uint32_t from = wbFrom;
-		if(wbHold && wbHold < from) from = wbHold;
 		if(from < listBegin || from > to) from = listBegin;
 		from &= ~63u;
 		if(to > from)
@@ -82,6 +91,8 @@ static uint32 __attribute__((aligned(64))) displayList[LIST_SIZE/4];
 static int32 curDepthBias;
 extern int32 worldDepthBias, decalDepthBias;
 static void bakeFrameStart(void);
+extern uint32 bakeEpoch;
+void overlayDiscard(void);
 int32 fxTest;
 
 // right after sceGuStart(GU_DIRECT, displayList): write the list through the cache
@@ -93,7 +104,6 @@ cacheTheList(void)
 	listBegin = cachedAddr(displayList);
 	listEndAddr = listBegin + LIST_SIZE;
 	wbFrom = cachedAddr(gu_list->current);
-	wbHold = 0;
 	listCached = true;
 }
 
@@ -112,6 +122,38 @@ static uint32 flipVcount;
 uint32 frameCounter;
 uint32 drawCalls;
 uint32 vertsDrawn, geWaitUs, lastFrameVerts, lastFrameDraws;
+uint32 frameStartUs;
+float32 cpuFrameMs;
+float32 cpuLogicMs;
+float32 cpuVisMs;
+float32 cpuRenderMs;
+float32 gpuFrameMs;
+uint32 lastFrameCpuUs;
+uint32 lastFrameRenderUs;
+uint32 lastFrameGeWaitUs;
+static uint32 frameLogicUs, frameVisUs, frameGeWaitUs, frameVblankWaitUs;
+
+void
+frameTimingBegin(uint32 tStart)
+{
+	frameStartUs = tStart;
+	frameLogicUs = 0;
+	frameVisUs = 0;
+	frameGeWaitUs = 0;
+	frameVblankWaitUs = 0;
+}
+
+void
+frameRecordLogicUs(uint32 us)
+{
+	frameLogicUs = us;
+}
+
+void
+frameRecordVisUs(uint32 us)
+{
+	frameVisUs = us;
+}
 static bool listFull;
 // past this the 3D draws are dropped, so the display list can never
 // overflow (64 KB stay free for the state commands and the frame end)
@@ -121,6 +163,19 @@ uint32 listDroppedDraws;
 
 RGBA im3dMaterialColor = { 255, 255, 255, 255 };
 SurfaceProperties im3dSurfaceProps = { 1.0f, 1.0f, 1.0f };
+static uint32 waterWaveGlow;
+static PspDynPointLight dynPtLights[2];
+static int32 numDynPtLights;
+
+void
+setDynamicPointLights(const PspDynPointLight *lights, int32 count)
+{
+	if(count < 0) count = 0;
+	if(count > 2) count = 2;
+	if(count > 0 && lights != nil)
+		memcpy(dynPtLights, lights, (size_t)count * sizeof(PspDynPointLight));
+	numDynPtLights = count;
+}
 
 static inline uint32 rgbaToGE(const RGBA &c) { return c.red | c.green<<8 | c.blue<<16 | (uint32)c.alpha<<24; }
 
@@ -136,6 +191,7 @@ struct RwStateCache {
 	uint32 filter;
 	bool32 vertexAlpha;
 	bool32 textureAlpha;
+	bool32 textureCutout;
 	uint32 alphaFunc;
 	uint32 alphaRef;
 	uint32 srcblend, destblend;
@@ -157,6 +213,9 @@ static bool rsStateDirty = true;	// blending, alpha test, depth, cull
 struct GeState {
 	int32 texEnable;
 	Raster *texRaster;
+	uint32 texMode, texFormat;
+	uint32 *clutPtr;
+	int32 clutBlocks;
 	int32 texFilter, texWrapU, texWrapV;
 	int32 blend;
 	int32 blendSrc, blendDst;
@@ -171,6 +230,9 @@ struct GeState {
 };
 static GeState ge;
 static bool geStateValid;
+static bool worldMatValid;
+static uint32 lastWorldMat[12];
+static void flushIm2DBatch(void);
 // Forget everything we sent: the next draw sends all of it again. (Only
 // clearing geStateValid wasn't enough: blend factors, alpha test values and
 // fog were still compared with old values, so after the motion blur or a HUD
@@ -181,7 +243,10 @@ static inline void
 invalidateGeState(void)
 {
 	geStateValid = 0;
+	worldMatValid = false;
 	memset(&ge, 0xFF, sizeof(ge));
+	ge.clutPtr = nil;
+	ge.clutBlocks = 0;
 	// (not NaN for the floats: built with -ffast-math, NaN compares can't be trusted)
 	ge.fogStart = ge.fogEnd = -1.0e30f;
 }
@@ -268,8 +333,14 @@ geDeferFree(void *rwmem)
 		return;
 	}
 	if(geFreeCount == GEFREE_MAX){
-		geSync();
-		geFlushFrees();
+		if(!frameOpen){
+			geSync();
+			geFlushFrees();
+		}else{
+			// Never call geSync(GU_SYNC_FINISH) while frameOpen is true (active list is stalled!)
+			rwFree(rwmem);
+			return;
+		}
 	}
 	geFreeList[geFreeCount++] = rwmem;
 }
@@ -278,11 +349,23 @@ geDeferFree(void *rwmem)
 bool32
 geFlushFreesNow(void)
 {
-	if(geFreeCount == 0)
+	if(geFreeCount == 0 || frameOpen)
 		return 0;
 	geSync();
 	geFlushFrees();
 	return 1;
+}
+
+bool32
+isFrameOpen(void)
+{
+	return frameOpen ? 1 : 0;
+}
+
+bool32
+geFreeListNearFull(void)
+{
+	return geFreeCount >= GEFREE_MAX - 256 ? 1 : 0;
 }
 
 static void
@@ -291,15 +374,21 @@ presentPending(void)
 	if(pendingIdx < 0)
 		return;
 	{
-		uint32 t0 = sceKernelGetSystemTimeLow();
+		uint32 tPreSync = sceKernelGetSystemTimeLow();
 		geSync();
-		geWaitUs += sceKernelGetSystemTimeLow() - t0;
+		uint32 tPostSync = sceKernelGetSystemTimeLow();
+		uint32 waitUs = tPostSync - tPreSync;
+		geWaitUs += waitUs;
+		frameGeWaitUs += waitUs;
 	}
 	geFlushFrees();	// every list sent so far is done
 	// the buffer we'll draw into next may still be scanned out if the
 	// previous flip hasn't happened yet
-	if(sceDisplayGetVcount() == flipVcount)
+	if(sceDisplayGetVcount() == flipVcount){
+		uint32 tPreVbl = sceKernelGetSystemTimeLow();
 		sceDisplayWaitVblankStart();
+		frameVblankWaitUs += sceKernelGetSystemTimeLow() - tPreVbl;
+	}
 	sceDisplaySetFrameBuf((void*)((uintptr)sceGeEdramGetAddr() + (uintptr)fbRel[pendingIdx]),
 		BUF_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME);
 	flipVcount = sceDisplayGetVcount();
@@ -320,11 +409,7 @@ kickGE(void)
 	unsigned int *cur = gu_list->current;
 	if(cur == stallSent)
 		return;
-	// (the wrapper writes the new commands back to RAM first)
-	if(fxTest == 107)
-		sceKernelDcacheWritebackAll();
 	sceGeListUpdateStallAddr(ge_list_executed[0], cur);
-	wbHold = 0;	// vertex data handed out before these draws is filled in by now
 	stallSent = cur;
 	drawsSinceStall = 0;
 }
@@ -351,7 +436,7 @@ drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void 
 	*p++ = (4 << 24) | (prim << 16) | count;
 	gu_list->current = p;
 	vertsDrawn += count;
-	if(++drawsSinceStall >= 16)
+	if(++drawsSinceStall >= 32)
 		kickGE();
 }
 
@@ -362,7 +447,11 @@ ensureFrame(void)
 		return;
 	presentPending();
 	if(geFreeCount){	// (no frame was pending)
+		uint32 tPreSync = sceKernelGetSystemTimeLow();
 		geSync();
+		uint32 waitUs = sceKernelGetSystemTimeLow() - tPreSync;
+		geWaitUs += waitUs;
+		frameGeWaitUs += waitUs;
 		geFlushFrees();
 	}
 	sceGuStart(GU_DIRECT, displayList);
@@ -393,15 +482,22 @@ allocFrameMemory(uint32 size)
 	ensureFrame();
 	if(listFull)
 		return nil;
+	uint32 alignedWords = (size + 3u) >> 2;
+	uint32 totalBytes = 8u + (alignedWords << 2);
 	// keep some space for the commands that end the frame
-	if((uint32)sceGuCheckList() + size + 64*1024 > LIST_SIZE){
+	if((uint32)sceGuCheckList() + totalBytes + 64u*1024u > LIST_SIZE){
 		listFull = true;
 		return nil;
 	}
-	// filled in after this: keep it in the next write back too
-	if(wbHold == 0)
-		wbHold = cachedAddr(gu_list->current);
-	return sceGuGetMemory(size);
+	// Emit BASE+JUMP directly into gu_list->current without triggering sceGeListUpdateStallAddr;
+	// kickGE() flushes all allocated data and advances the stall address linearly in batches.
+	unsigned int *p = gu_list->current;
+	unsigned int *next = p + 2 + alignedWords;
+	uint32 nextAddr = (uint32)(uintptr_t)next;
+	p[0] = (16u << 24) | ((nextAddr >> 8) & 0xf0000u);
+	p[1] = (8u << 24) | (nextAddr & 0xffffffu);
+	gu_list->current = next;
+	return p + 2;
 }
 
 static bool
@@ -434,6 +530,7 @@ set2DMatrices(void)
 		sceGuSetMatrix(GU_PROJECTION, &identityMat);
 		sceGuSetMatrix(GU_VIEW, &identityMat);
 		sceGuSetMatrix(GU_MODEL, &identityMat);
+		worldMatValid = false;
 		matrixMode = 1;
 	}
 }
@@ -477,14 +574,26 @@ V3d camWorldPos;
 void
 setWorldMatrixCameraSpace(const Matrix *mat)
 {
+	flushIm2DBatch();
 	ensureFrame();
 	set3DMatrices();
+	uint32 w[12];
+	w[0]  = geFloat(mat->right.x); w[1]  = geFloat(mat->right.y); w[2]  = geFloat(mat->right.z);
+	w[3]  = geFloat(mat->up.x);    w[4]  = geFloat(mat->up.y);    w[5]  = geFloat(mat->up.z);
+	w[6]  = geFloat(mat->at.x);    w[7]  = geFloat(mat->at.y);    w[8]  = geFloat(mat->at.z);
+	w[9]  = geFloat(mat->pos.x);   w[10] = geFloat(mat->pos.y);   w[11] = geFloat(mat->pos.z);
+	if(worldMatValid && memcmp(w, lastWorldMat, sizeof(w)) == 0)
+		return;
 	unsigned int *p = gu_list->current;
 	if(p >= listLimit)
 		return;
 	*p++ = 0x3a << 24;	// WORLD_MATRIX_NUMBER 0
-	p = writeMatrix43(p, 0x3b << 24, mat);
+	const uint32 cmd = 0x3b << 24;
+	for(int32 i = 0; i < 12; i++)
+		*p++ = cmd | w[i];
 	gu_list->current = p;
+	memcpy(lastWorldMat, w, sizeof(w));
+	worldMatValid = true;
 }
 
 void
@@ -583,18 +692,40 @@ log2Exp(uint32 v)
 static void
 bindRaster(Raster *raster)
 {
+	if(raster == nil || listFull)
+		return;
 	PspRaster *natras = GETPSPRASTEREXT(raster);
+	if(natras == nil || natras->data == nil)
+		return;
+	if(gu_list->current + 36 >= listLimit){
+		listFull = true;
+		return;
+	}
 	int32 n = natras->numLevels;
 	if(n < 1) n = 1;
+	if(n > 8) n = 8;
 	unsigned int *p = gu_list->current;
-	*p++ = (0xC2u << 24) | ((n-1) << 16) | (natras->swizzled ? 1 : 0);	// TEX_MODE
-	*p++ = (0xC3u << 24) | natras->psm;					// TEX_FORMAT
-	if(natras->psm == PSM_T4 || natras->psm == PSM_T8){
-		uint32 cbp = (uint32)(uintptr)natras->palette;
-		*p++ = (0xC5u << 24) | GU_PSM_8888 | (0xFF << 8);		// CLUT_FORMAT
-		*p++ = (0xB0u << 24) | (cbp & 0xFFFFFF);			// CLUT_BUF_PTR
-		*p++ = (0xB1u << 24) | ((cbp >> 8) & 0xF0000);			// CLUT_BUF_WIDTH
-		*p++ = (0xC4u << 24) | (natras->psm == PSM_T4 ? 2 : 32);	// CLUT_LOAD
+	uint32 tm = (uint32)(((n-1) << 16) | (natras->swizzled ? 1 : 0));
+	uint32 tf = (uint32)natras->psm;
+	if(!geStateValid || tm != ge.texMode){
+		*p++ = (0xC2u << 24) | tm;	// TEX_MODE
+		ge.texMode = tm;
+	}
+	if(!geStateValid || tf != ge.texFormat){
+		*p++ = (0xC3u << 24) | tf;	// TEX_FORMAT
+		ge.texFormat = tf;
+	}
+	if((natras->psm == PSM_T4 || natras->psm == PSM_T8) && natras->palette != nil){
+		int32 blocks = natras->psm == PSM_T4 ? 2 : 32;
+		if(natras->palette != ge.clutPtr || blocks != ge.clutBlocks){
+			uint32 cbp = (uint32)(uintptr)natras->palette;
+			*p++ = (0xC5u << 24) | GU_PSM_8888 | (0xFF << 8);		// CLUT_FORMAT
+			*p++ = (0xB0u << 24) | (cbp & 0xFFFFFF);			// CLUT_BUF_PTR
+			*p++ = (0xB1u << 24) | ((cbp >> 8) & 0xF0000);			// CLUT_BUF_WIDTH
+			*p++ = (0xC4u << 24) | (uint32)blocks;				// CLUT_LOAD
+			ge.clutPtr = natras->palette;
+			ge.clutBlocks = blocks;
+		}
 	}
 	for(int32 i = 0; i < n; i++){
 		uint32 tbp = (uint32)(uintptr)(natras->data + natras->levelOffset[i]);
@@ -603,22 +734,34 @@ bindRaster(Raster *raster)
 		*p++ = ((0xB8u + i) << 24) | (log2Exp(natras->levelHeight[i]) << 8) | log2Exp(natras->levelWidth[i]);	// TEX_SIZE
 	}
 	gu_list->current = p;
-	if(n > 1)
-		sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
 	*gu_list->current++ = 0xCBu << 24;	// TEX_FLUSH
 }
 
 void
 evictRaster(Raster *raster)
 {
+	if(rs.raster == raster)
+		flushIm2DBatch();
 	if(rs.raster == raster){
 		rs.raster = nil;
 		rs.textureAlpha = 0;
+		rs.textureCutout = 0;
 		rsDirty = true;
 		rsStateDirty = true;
 	}
 	if(ge.texRaster == raster)
 		ge.texRaster = nil;
+	if(raster){
+		PspRaster *natras = GETPSPRASTEREXT(raster);
+		if(natras->palette && ge.clutPtr == natras->palette){
+			ge.clutPtr = nil;
+			ge.clutBlocks = 0;
+		}
+	}
+	// Invalidate recorded HUD overlay and baked building lists so neither
+	// replays a freed TEX_ADDR / CLUT_ADDR pointer to the hardware GE.
+	overlayDiscard();
+	bakeEpoch++;
 }
 
 // Bring GE state in line with the RW state
@@ -651,10 +794,12 @@ flushRenderState(void)
 				ge.texRaster = ras;
 			}
 			bool mip = natras->numLevels > 1;
-			int32 f = filterMap(rs.filter, mip);
-			if(force || f != ge.texFilter){
-				sceGuTexFilter(f, (rs.filter == Texture::NEAREST || rs.filter == Texture::MIPNEAREST || rs.filter == Texture::MIPLINEAR) ? GU_NEAREST : GU_LINEAR);
-				ge.texFilter = f;
+			int32 fMin = mip ? (rs.filter == Texture::NEAREST ? GU_NEAREST_MIPMAP_NEAREST : GU_LINEAR_MIPMAP_LINEAR) : filterMap(rs.filter, false);
+			int32 fMag = (rs.filter == Texture::NEAREST || rs.filter == Texture::MIPNEAREST || rs.filter == Texture::MIPLINEAR) ? GU_NEAREST : GU_LINEAR;
+			int32 fKey = fMin | (fMag << 8);
+			if(force || fKey != ge.texFilter){
+				sceGuTexFilter(fMin, fMag);
+				ge.texFilter = fKey;
 			}
 			int32 wu = rs.addressU == Texture::CLAMP || rs.addressU == Texture::BORDER ? GU_CLAMP : GU_REPEAT;
 			int32 wv = rs.addressV == Texture::CLAMP || rs.addressV == Texture::BORDER ? GU_CLAMP : GU_REPEAT;
@@ -667,18 +812,27 @@ flushRenderState(void)
 
 	}
 	if(doState){
-	// blending
-		int32 blend = rs.vertexAlpha || rs.textureAlpha;
+	// blending & alpha test:
+	// - Opaque non-cutout geometry (!vertexAlpha && !textureAlpha): both GU_BLEND
+	//   and GU_ALPHA_TEST stay strictly OFF for full 1-pixel/clock GE fillrate.
+	// - Strictly 1-bit alpha-test cutout (!vertexAlpha && textureAlpha && textureCutout,
+	//   normal SRCALPHA/INVSRCALPHA blend, alphaTest >= 3): keep GU_ALPHA_TEST ON
+	//   and turn GU_BLEND OFF so passing pixels (alpha >= 253) skip eDRAM RMW blending.
+		int32 needsAlpha = rs.vertexAlpha || rs.textureAlpha;
+		int32 cutoutOnly = !rs.vertexAlpha && rs.textureAlpha && rs.textureCutout &&
+			rs.alphaFunc == ALPHAGREATEREQUAL && rs.alphaRef >= 3 &&
+			rs.srcblend == BLENDSRCALPHA && rs.destblend == BLENDINVSRCALPHA;
+		int32 blend = (needsAlpha && !cutoutOnly) || (waterWaveGlow != 0);
 		if(force || blend != ge.blend){
 			if(blend) sceGuEnable(GU_BLEND);
 			else sceGuDisable(GU_BLEND);
 			ge.blend = blend;
 		}
 		if(blend){
-			int32 src = blendSrcMap[rs.srcblend];
-			int32 dst = blendDstMap[rs.destblend];
-			uint32 fixA = blendFix(rs.srcblend);
-			uint32 fixB = blendFix(rs.destblend);
+			int32 src = waterWaveGlow ? GU_FIX : blendSrcMap[rs.srcblend];
+			int32 dst = waterWaveGlow ? GU_FIX : blendDstMap[rs.destblend];
+			uint32 fixA = waterWaveGlow ? waterWaveGlow : blendFix(rs.srcblend);
+			uint32 fixB = waterWaveGlow ? 0xFFFFFFu : blendFix(rs.destblend);
 			if(force || src != ge.blendSrc || dst != ge.blendDst || fixA != ge.fixA || fixB != ge.fixB){
 				sceGuBlendFunc(GU_ADD, src, dst, fixA, fixB);
 				ge.blendSrc = src;
@@ -688,8 +842,8 @@ flushRenderState(void)
 			}
 		}
 
-		// alpha test, only together with blending like the other backends
-		int32 at = blend && rs.alphaFunc != ALPHAALWAYS;
+		// alpha test: strictly OFF for opaque geometry (!needsAlpha)
+		int32 at = needsAlpha && rs.alphaFunc != ALPHAALWAYS;
 		if(force || at != ge.alphaTest){
 			if(at) sceGuEnable(GU_ALPHA_TEST);
 			else sceGuDisable(GU_ALPHA_TEST);
@@ -780,16 +934,20 @@ void
 setRasterForDraw(Raster *raster)
 {
 	if(raster != rs.raster){
+		flushIm2DBatch();
 		rs.raster = raster;
 		rsDirty = true;
 		bool32 alpha = 0;
+		bool32 cutout = 0;
 		if(raster){
 			PspRaster *natras = GETPSPRASTEREXT(raster);
 			alpha = natras->hasAlpha;
+			cutout = natras->cutoutAlpha;
 		}
-		if(alpha != rs.textureAlpha)
+		if(alpha != rs.textureAlpha || cutout != rs.textureCutout)
 			rsStateDirty = true;
 		rs.textureAlpha = alpha;
+		rs.textureCutout = cutout;
 	}
 }
 
@@ -808,6 +966,7 @@ setTexture(Texture *tex)
 	setRasterForDraw(ras);
 	uint32 f = tex->getFilter(), u = tex->getAddressU(), v = tex->getAddressV();
 	if(f != rs.filter || u != rs.addressU || v != rs.addressV){
+		flushIm2DBatch();
 		rs.filter = f;
 		rs.addressU = u;
 		rs.addressV = v;
@@ -844,6 +1003,7 @@ setRenderState(int32 state, void *pvalue)
 		// most calls set what is already set (every mesh sets vertex alpha)
 		if(getRenderState(state) == pvalue)
 			return;
+		flushIm2DBatch();
 		if(state == TEXTUREADDRESS || state == TEXTUREADDRESSU || state == TEXTUREADDRESSV || state == TEXTUREFILTER)
 			rsDirty = true;
 		else
@@ -1001,7 +1161,12 @@ uint32 bakeStats[8];	// recorded, replayed, rejected, pool resets, atomics allow
 static uint32 *bakePool;
 static uint32 bakePoolWords, bakeUsed;
 static bool bakeFull;
+static bool bakeRecTouchesLights;
+#ifdef PSP_LITE
 #define BAKE_POOL_BYTES (448*1024)
+#else
+#define BAKE_POOL_BYTES (640*1024)
+#endif
 
 static void
 bakeFrameStart(void)
@@ -1029,6 +1194,8 @@ bakeForgetState(void)
 	float32 fs = ge.fogStart, fe = ge.fogEnd;
 	uint32 fc = ge.fogColor;
 	memset(&ge, 0xFF, sizeof(ge));
+	ge.clutPtr = nil;
+	ge.clutBlocks = 0;
 	ge.fogStart = fs; ge.fogEnd = fe; ge.fogColor = fc;
 	rsDirty = true;
 	rsStateDirty = true;
@@ -1039,7 +1206,10 @@ bakeForgetState(void)
 uint32
 bakeContextKey(int32 lit)
 {
-	uint32 amb = lit ? (clampByte(ambientLight.red) | clampByte(ambientLight.green)<<8 | clampByte(ambientLight.blue)<<16) : 0;
+	// Quantize ambient RGB by 3 bits (>> 3, steps of 8/255) so pre-lit world
+	// geometry receives authentic RenderWare +ambient illumination while keeping
+	// the 640 KB baked building display-list pool at >99% hit rate.
+	uint32 amb = lit ? ((clampByte(ambientLight.red)>>3) | (clampByte(ambientLight.green)>>3)<<8 | (clampByte(ambientLight.blue)>>3)<<16) : 0;
 	uint32 k = (lit ? 1 : 0) | rs.srcblend<<1 | rs.destblend<<5 | rs.alphaFunc<<9 | (rs.ztest ? 1 : 0)<<11 |
 		(rs.zwrite ? 1 : 0)<<12 | rs.cullmode<<13 | (rs.fogEnable ? 1 : 0)<<15 | (rs.alphaRef & 0xFF)<<16 |
 		(worldDepthBias & 0xF)<<24 | (decalDepthBias & 0xF)<<28;
@@ -1055,19 +1225,23 @@ bakeRecordStart(int32 lit)
 		return nil;
 	set3DMatrices();
 	bakeForgetState();
+	bakeRecTouchesLights = false;
 	if(!lit)
 		lightCache.n = -1;	// (an unlit mesh then switches the lights off itself)
 	return gu_list->current;
 }
 
 uint32*
-bakeRecordEnd(unsigned int *start)
+bakeRecordEnd(unsigned int *start, uint8 *touchesLights)
 {
 	unsigned int *end = gu_list->current;
+	if(touchesLights)
+		*touchesLights = 0;
 	if(start == nil || listFull || end <= start)
 		return nil;
 	uint32 n = end - start;
 	uint32 lo = (uintptr)listBegin & 0x0FFFFFFF, hi = lo + LIST_SIZE;
+	bool touchedLights = bakeRecTouchesLights;
 	for(uint32 i = 0; i < n; i++){
 		uint32 c = start[i] >> 24;
 		// no jumps, calls or list ends, no data in the frame's list
@@ -1075,6 +1249,8 @@ bakeRecordEnd(unsigned int *start)
 			bakeStats[2]++;
 			return nil;
 		}
+		if(c >= 0x18 && c <= 0x1B)
+			touchedLights = true;	// GU_LIGHT0..3 enable/disable
 		if(c == 16 && i+1 < n){
 			uint32 c2 = start[i+1] >> 24;
 			uint32 a = ((start[i] & 0xF0000) << 8) | (start[i+1] & 0xFFFFFF);
@@ -1094,11 +1270,13 @@ bakeRecordEnd(unsigned int *start)
 	sceKernelDcacheWritebackRange(b, (n+1)*4);
 	bakeUsed += (n + 1 + 15) & ~15u;	// (64 byte steps, nothing else shares a cache line)
 	bakeStats[0]++;
+	if(touchesLights)
+		*touchesLights = touchedLights ? 1 : 0;
 	return b;
 }
 
 bool32
-bakeReplay(uint32 *b)
+bakeReplay(uint32 *b, uint8 touchesLights)
 {
 	ensureFrame();
 	if(listFull || gu_list->current + 8 >= listLimit)
@@ -1110,10 +1288,43 @@ bakeReplay(uint32 *b)
 	gu_list->current = p;
 	// the copy changed the GE state behind the caches
 	bakeForgetState();
-	lightCache.n = -1;
+	if(touchesLights)
+		lightCache.n = -1;
 	bakeStats[1]++;
-	if(++drawsSinceStall >= 16)
+	if(++drawsSinceStall >= 32)
 		kickGE();
+	return 1;
+}
+
+static RGBAf staticWorldAmbient = { 0.5f, 0.5f, 0.5f, 1.0f };
+
+void
+setStaticWorldAmbient(float32 r, float32 g, float32 b)
+{
+	staticWorldAmbient.red = r;
+	staticWorldAmbient.green = g;
+	staticWorldAmbient.blue = b;
+	staticWorldAmbient.alpha = 1.0f;
+}
+
+static bool32 vehSpecActive;
+static uint32 vehSpecMatColor;
+static int32 vehSpecLightCount;
+
+int32
+setupStaticAmbient(void)
+{
+	ensureFrame();
+	if(vehSpecActive)
+		setVehicleSpecular(0, 0.0f, 0);
+	ambientLight = staticWorldAmbient;
+	if(lightCache.n != 0){
+		for(int32 i = 0; i < 4; i++)
+			sceGuDisable(GU_LIGHT0+i);
+		lightCache.n = 0;
+		bakeRecTouchesLights = true;
+	}
+	numGeLights = 0;
 	return 1;
 }
 
@@ -1130,6 +1341,8 @@ setupLights(Atomic *atomic)
 	lightData.numLocals = 8;
 
 	ensureFrame();
+	if(vehSpecActive)
+		setVehicleSpecular(0, 0.0f, 0);
 	int32 lit = 0;
 	if(atomic == nil || (atomic->geometry->flags & Geometry::LIGHT)){
 		if(atomic)
@@ -1149,6 +1362,12 @@ setupLights(Atomic *atomic)
 	}
 
 	ambientLight = lightData.numAmbients ? lightData.ambient : makeRGBAf(0.0f, 0.0f, 0.0f, 1.0f);
+
+	// Fast path for ambient-only geometry when directional/point lights are already off
+	if(lightData.numDirectionals == 0 && lightData.numLocals == 0 && lightCache.n == 0){
+		numGeLights = 0;
+		return 1;
+	}
 
 	GeLightCache lc;
 	int32 n = 0;
@@ -1172,8 +1391,24 @@ setupLights(Atomic *atomic)
 		lc.col[n] = clampByte(l->color.red) | clampByte(l->color.green)<<8 | clampByte(l->color.blue)<<16;
 		// RW falls off linearly to zero at the radius, approximate it
 		float r = l->radius > 0.0f ? l->radius : 1.0f;
-		lc.att[n] = 2.0f/(r*r);
+		lc.att[n] = 1.5f / r;
 		n++;
+	}
+	// Apply the <= 2 frame-stable dynamic point lights ONLY to dynamic/detailed meshes
+	// (vehicles, peds, dynamic objects rendered with ActivateDirectional -> numDirectionals > 0),
+	// never to static world road/building slabs (DeActivateDirectional -> numDirectionals == 0).
+	if(lightData.numDirectionals > 0 && numDynPtLights > 0){
+		for(int32 k = 0; k < numDynPtLights && n < 4; k++){
+			const PspDynPointLight &pl = dynPtLights[k];
+			lc.type[n] = GU_POINTLIGHT;
+			lc.v[n][0] = pl.x - camWorldPos.x;
+			lc.v[n][1] = pl.y - camWorldPos.y;
+			lc.v[n][2] = pl.z - camWorldPos.z;
+			lc.col[n] = pl.col;
+			float32 r = pl.radius > 1.0f ? pl.radius : 1.0f;
+			lc.att[n] = 1.5f / r;
+			n++;
+		}
 	}
 	lc.n = n;
 	bool allSame = lightCache.n == n;
@@ -1189,7 +1424,7 @@ setupLights(Atomic *atomic)
 		sceGuLight(i, lc.type[i], GU_DIFFUSE, &v);
 		sceGuLightColor(i, GU_DIFFUSE, lc.col[i]);
 		if(lc.type[i] == GU_POINTLIGHT)
-			sceGuLightAtt(i, 1.0f, 0.0f, lc.att[i]);
+			sceGuLightAtt(i, 1.0f, lc.att[i], 0.0f);
 		else if(lightCache.n < 0 || i >= lightCache.n || lightCache.type[i] == GU_POINTLIGHT)
 			sceGuLightAtt(i, 1.0f, 0.0f, 0.0f);
 	}
@@ -1213,6 +1448,50 @@ scaleColor(const RGBA &c, float s, uint8 alpha)
 {
 	return clampByte(c.red/255.0f*s) | clampByte(c.green/255.0f*s)<<8 |
 		clampByte(c.blue/255.0f*s)<<16 | (uint32)alpha<<24;
+}
+
+void
+setVehicleSpecular(bool32 enable, float32 power, uint32 specMatColor)
+{
+	if(enable){
+		int32 activeLights = numGeLights < lightCache.n ? numGeLights : lightCache.n;
+		if(activeLights <= 0)
+			return;
+		if(activeLights > 4)
+			activeLights = 4;
+		for(int32 i = 0; i < activeLights; i++){
+			ScePspFVector3 v = { lightCache.v[i][0], lightCache.v[i][1], lightCache.v[i][2] };
+			uint32 c = lightCache.col[i];
+			// Subtle crisp specular light derived from active directional/point light
+			uint32 sr = (((c & 0xFFu) * 165u) >> 8);
+			uint32 sg = ((((c >> 8) & 0xFFu) * 165u) >> 8);
+			uint32 sb = ((((c >> 16) & 0xFFu) * 165u) >> 8);
+			uint32 scol = sr | (sg << 8) | (sb << 16);
+			sceGuLight(i, lightCache.type[i], GU_DIFFUSE_AND_SPECULAR, &v);
+			sceGuLightColor(i, GU_SPECULAR, scol);
+		}
+		sceGuLightMode(GU_SEPARATE_SPECULAR_COLOR);
+		sceGuSpecular(power);
+		vehSpecActive = 1;
+		vehSpecMatColor = specMatColor & 0xFFFFFFu;
+		vehSpecLightCount = activeLights;
+		matCacheValid = false;
+	}else if(vehSpecActive){
+		int32 restoreLights = vehSpecLightCount;
+		if(restoreLights > lightCache.n) restoreLights = lightCache.n;
+		if(restoreLights > 4) restoreLights = 4;
+		for(int32 i = 0; i < restoreLights; i++){
+			ScePspFVector3 v = { lightCache.v[i][0], lightCache.v[i][1], lightCache.v[i][2] };
+			sceGuLight(i, lightCache.type[i], GU_DIFFUSE, &v);
+			sceGuLightColor(i, GU_SPECULAR, 0);
+		}
+		sceGuLightMode(GU_SINGLE_COLOR);
+		sceGuSpecular(0.0f);
+		vehSpecActive = 0;
+		vehSpecMatColor = 0;
+		vehSpecLightCount = 0;
+		matCacheValid = false;
+	}
 }
 
 // RW lighting: col = clamp(prelight + amb*surfAmb + sum(diffuse)*surfDiff) * matColor
@@ -1245,6 +1524,7 @@ setMaterialLighting(Atomic *atomic, uint32 geoflags, const RGBA &color,
 				for(int32 i = 0; i < 4; i++)
 					sceGuDisable(GU_LIGHT0+i);
 				lightCache.n = 0;
+				bakeRecTouchesLights = true;
 			}
 			numGeLights = 0;
 			if(!matCacheValid || matCache[0] != 2 || matCache[1] != matGE){
@@ -1285,22 +1565,24 @@ setMaterialLighting(Atomic *atomic, uint32 geoflags, const RGBA &color,
 #define DIV255(x) (((uint32)(x)*0x8081u) >> 23)
 		uint32 emis = DIV255(mat.red*amb.red) | DIV255(mat.green*amb.green)<<8 | DIV255(mat.blue*amb.blue)<<16;
 #undef DIV255
-		if(!matCacheValid || matCache[0] != 3 || matCache[1] != matGE || matCache[2] != emis || matCache[3] != diff){
+		uint32 specCol = vehSpecActive ? vehSpecMatColor : 0u;
+		if(!matCacheValid || matCache[0] != 3 || matCache[1] != matGE || matCache[2] != emis || matCache[3] != diff || vehSpecActive){
 			sceGuColorMaterial(GU_AMBIENT);
 			sceGuAmbient(matGE);
-			sceGuModelColor(emis, matGE, diff, 0);
+			sceGuModelColor(emis, matGE, diff, specCol);
 			matCache[0] = 3; matCache[1] = matGE; matCache[2] = emis; matCache[3] = diff;
-			matCacheValid = true;
+			matCacheValid = !vehSpecActive;
 		}
 	}else{
 		uint32 ambGE = rgbaToGE(amb);
-		if(!matCacheValid || matCache[0] != 4 || matCache[1] != matGE || matCache[2] != ambGE || matCache[3] != diff){
+		uint32 specCol = vehSpecActive ? vehSpecMatColor : 0u;
+		if(!matCacheValid || matCache[0] != 4 || matCache[1] != matGE || matCache[2] != ambGE || matCache[3] != diff || vehSpecActive){
 			sceGuColorMaterial(0);
 			sceGuAmbient(ambGE);
-			sceGuModelColor(0, matGE, diff, 0);
+			sceGuModelColor(0, matGE, diff, specCol);
 			sceGuAmbientColor(matGE);
 			matCache[0] = 4; matCache[1] = matGE; matCache[2] = ambGE; matCache[3] = diff;
-			matCacheValid = true;
+			matCacheValid = !vehSpecActive;
 		}
 	}
 }
@@ -1312,6 +1594,7 @@ setMaterialLighting(Atomic *atomic, uint32 geoflags, const RGBA &color,
 static void
 beginUpdate(Camera *cam)
 {
+	flushIm2DBatch();
 	ensureFrame();
 
 	// View Matrix
@@ -1382,7 +1665,9 @@ beginUpdate(Camera *cam)
 	set3DMatrices();
 
 	rs.fogStart = cam->fogPlane;
-	rs.fogEnd = cam->farPlane;
+	rs.fogEnd = (fogEndOverride > 0.0f && fogEndOverride < cam->farPlane) ? fogEndOverride : cam->farPlane;
+	if(rs.fogStart >= rs.fogEnd - 10.0f)
+		rs.fogStart = rs.fogEnd - 10.0f;
 
 	// viewport / scissor for sub rasters
 	Raster *fb = cam->frameBuffer;
@@ -1404,14 +1689,20 @@ beginUpdate(Camera *cam)
 static void
 endUpdate(Camera *cam)
 {
+	flushIm2DBatch();
 }
 
 static void
 clearCamera(Camera *cam, RGBA *col, uint32 mode)
 {
+	flushIm2DBatch();
 	ensureFrame();
 	int flags = 0;
-	if(mode & Camera::CLEARIMAGE){
+	// Outdoor sky dome + horizon overwrite 100% of color pixels: skip the
+	// redundant color buffer clear when skipColorClear is set. Also omit
+	// GU_STENCIL_BUFFER_BIT on 16-bit GU_PSM_5650 (no stencil bits; setting
+	// it forces an unnecessary color-buffer eDRAM write pass).
+	if((mode & Camera::CLEARIMAGE) && !skipColorClear){
 		sceGuClearColor(rgbaToGE(*col));
 		flags |= GU_COLOR_BUFFER_BIT;
 	}
@@ -1419,27 +1710,56 @@ clearCamera(Camera *cam, RGBA *col, uint32 mode)
 		sceGuClearDepth(0);
 		flags |= GU_DEPTH_BUFFER_BIT;
 	}
-	if(mode & Camera::CLEARSTENCIL)
-		flags |= GU_STENCIL_BUFFER_BIT;
 	if(flags){
 		// sceGuClear fills its vertices in after sceGuGetMemory moved the
 		// stall address: without this they stayed in the CPU cache and the
 		// GE cleared with whatever was in RAM, leaving strips of the colour
 		// and depth buffers uncleared (black squares and rectangles on a
 		// real PSP, PPSSPP has no cache)
-		if(wbHold == 0)
-			wbHold = cachedAddr(gu_list->current);
-		sceGuClear(flags | GU_FAST_CLEAR_BIT);
+		guClearTracked(flags | GU_FAST_CLEAR_BIT);
 	}
 }
 
 static void
 showRaster(Raster *raster, uint32 flags)
 {
+	flushIm2DBatch();
 	ensureFrame();
 	uint32 used = (uint32)sceGuCheckList();
 	if(used > listPeakBytes)
 		listPeakBytes = used;
+	uint32 tPreFinish = sceKernelGetSystemTimeLow();
+	if(frameStartUs != 0){
+		uint32 elapsedUs = tPreFinish - frameStartUs;
+		uint32 excludedUs = frameGeWaitUs + frameVblankWaitUs;
+		uint32 cpuUs = elapsedUs > excludedUs ? (elapsedUs - excludedUs) : 0u;
+		uint32 lvUs = frameLogicUs + frameVisUs;
+		uint32 renderUs = cpuUs > lvUs ? (cpuUs - lvUs) : 0u;
+		lastFrameCpuUs = cpuUs;
+		lastFrameRenderUs = renderUs;
+		lastFrameGeWaitUs = frameGeWaitUs;
+		if(elapsedUs < 500000u){
+			float32 cpuMs = (float32)cpuUs * 0.001f;
+			float32 logicMs = (float32)frameLogicUs * 0.001f;
+			float32 visMs = (float32)frameVisUs * 0.001f;
+			float32 renderMs = (float32)renderUs * 0.001f;
+			float32 gpuWaitMs = (float32)frameGeWaitUs * 0.001f;
+			if(cpuFrameMs <= 0.0f && gpuFrameMs <= 0.0f){
+				cpuFrameMs = cpuMs;
+				cpuLogicMs = logicMs;
+				cpuVisMs = visMs;
+				cpuRenderMs = renderMs;
+				gpuFrameMs = gpuWaitMs;
+			}else{
+				cpuFrameMs += (cpuMs - cpuFrameMs) * 0.12f;
+				cpuLogicMs += (logicMs - cpuLogicMs) * 0.12f;
+				cpuVisMs += (visMs - cpuVisMs) * 0.12f;
+				cpuRenderMs += (renderMs - cpuRenderMs) * 0.12f;
+				gpuFrameMs += (gpuWaitMs - gpuFrameMs) * 0.12f;
+			}
+		}
+		frameStartUs = 0;
+	}
 	sceGuFinish();	// GE keeps working while the CPU starts the next frame
 	frameOpen = false;
 	pendingIdx = drawIdx;
@@ -1509,6 +1829,8 @@ convertIm2D(void *vertices, int32 numVertices)
 // The 16 bit depth buffer can't separate ground layers that are only a few
 // cm apart at a distance, so roads (set by the game) and alpha blended
 // decals/shadows are pulled slightly towards the camera.
+float32 fogEndOverride = 0.0f;
+bool32 skipColorClear = false;
 int32 worldDepthBias = 0;
 int32 decalDepthBias = 2;
 // (curDepthBias: declared at the top)
@@ -1551,6 +1873,7 @@ forgetGeState(void)
 void
 overlayBegin(void)
 {
+	flushIm2DBatch();
 	ensureFrame();
 	overlayStart = nil;
 	if(listFull || gu_list->current + 256 >= listLimit)
@@ -1571,6 +1894,7 @@ overlayBegin(void)
 void
 overlayEnd(void)
 {
+	flushIm2DBatch();
 	unsigned int *end = gu_list->current;
 	overlayValid = false;
 	if(overlayStart == nil || listFull || end <= overlayStart)
@@ -1625,6 +1949,7 @@ overlayEnd(void)
 bool32
 overlayReplay(void)
 {
+	flushIm2DBatch();
 	if(!overlayValid || fxTest == 108)
 		return 0;
 	ensureFrame();
@@ -1689,6 +2014,27 @@ convertIm2DThrough(void *vertices, int32 numVertices)
 	return out;
 }
 
+// Pre-allocated static scratch buffer for coalescing consecutive 2D TRILIST/TRIFAN
+// draws (CFont glyphs, CSprite2d quads, radar blips, shadows) sharing identical
+// GE render state into a single allocFrameMemory + sceGuDrawArray call.
+#define IM2D_BATCH_MAX 512
+static GeVert2D im2dBatchBuf[IM2D_BATCH_MAX];
+static int32 im2dBatchCount;
+
+static inline void
+convIm2DVert(GeVert2D &dst, const Im2DVertex &src, float32 sx, float32 sy)
+{
+	dst.u = src.u;
+	dst.v = src.v;
+	dst.color = src.r | src.g<<8 | src.b<<16 | (uint32)src.a<<24;
+	dst.x = src.x*sx - 1.0f;
+	dst.y = 1.0f - src.y*sy;
+	float32 z = src.z*2.0f - 1.0f;
+	if(z < -0.99999f) z = -0.99999f;
+	if(z > 0.99999f) z = 0.99999f;
+	dst.z = z;
+}
+
 static void
 prepare2D(void)
 {
@@ -1699,10 +2045,68 @@ prepare2D(void)
 	setFogState(0);
 }
 
+static void
+flushIm2DBatch(void)
+{
+	int32 n = im2dBatchCount;
+	if(n <= 0)
+		return;
+	im2dBatchCount = 0;
+	if(!haveListSpace())
+		return;
+	GeVert2D *v = (GeVert2D*)allocFrameMemory(n*sizeof(GeVert2D));
+	if(v == nil)
+		return;
+	memcpy(v, im2dBatchBuf, n*sizeof(GeVert2D));
+	prepare2D();
+	drawArray(GU_TRIANGLES, VTYPE_2D, n, nil, v);
+	drawCalls++;
+}
+
 void
 im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 {
-	if(numVertices <= 0 || !haveListSpace())
+	if(numVertices <= 0)
+		return;
+	if(!im2DThrough && (primType == PRIMTYPETRILIST || primType == PRIMTYPETRIFAN)){
+		int32 needed = (primType == PRIMTYPETRILIST) ? numVertices : (numVertices >= 3 ? (numVertices - 2)*3 : 0);
+		if(needed <= 0)
+			return;
+		if(needed <= IM2D_BATCH_MAX){
+			if(im2dBatchCount + needed > IM2D_BATCH_MAX)
+				flushIm2DBatch();
+			Im2DVertex *in = (Im2DVertex*)vertices;
+			Camera *cam = (Camera*)engine->currentCamera;
+			float32 sx = 2.0f/SCR_WIDTH, sy = 2.0f/SCR_HEIGHT;
+			if(cam && cam->frameBuffer){
+				sx = 2.0f/cam->frameBuffer->width;
+				sy = 2.0f/cam->frameBuffer->height;
+			}
+			GeVert2D *dst = im2dBatchBuf + im2dBatchCount;
+			if(primType == PRIMTYPETRILIST){
+				for(int32 i = 0; i < numVertices; i++)
+					convIm2DVert(dst[i], in[i], sx, sy);
+			}else{
+				GeVert2D v0;
+				convIm2DVert(v0, in[0], sx, sy);
+				GeVert2D vPrev;
+				convIm2DVert(vPrev, in[1], sx, sy);
+				int32 out = 0;
+				for(int32 i = 2; i < numVertices; i++){
+					GeVert2D vCur;
+					convIm2DVert(vCur, in[i], sx, sy);
+					dst[out++] = v0;
+					dst[out++] = vPrev;
+					dst[out++] = vCur;
+					vPrev = vCur;
+				}
+			}
+			im2dBatchCount += needed;
+			return;
+		}
+	}
+	flushIm2DBatch();
+	if(!haveListSpace())
 		return;
 	if(im2DThrough){
 		GeVert2DT *t = convertIm2DThrough(vertices, numVertices);
@@ -1726,6 +2130,7 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 	void *vertices, int32 numVertices,
 	void *indices, int32 numIndices)
 {
+	flushIm2DBatch();
 	if(numVertices <= 0 || numIndices <= 0 || !haveListSpace())
 		return;
 	GeVert2D *v = convertIm2D(vertices, numVertices);
@@ -1779,6 +2184,7 @@ static int32 im3dNumVerts;
 void
 im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 {
+	flushIm2DBatch();
 	im3dVerts = nil;
 	im3dNumVerts = 0;
 	if(numVertices <= 0 || !haveListSpace())
@@ -1787,23 +2193,20 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 	if(out == nil)
 		return;
 	Im3DVertex *in = (Im3DVertex*)vertices;
+	const float32 ox = world ? 0.0f : camWorldPos.x;
+	const float32 oy = world ? 0.0f : camWorldPos.y;
+	const float32 oz = world ? 0.0f : camWorldPos.z;
 	for(int32 i = 0; i < numVertices; i++){
 		out[i].u = in[i].u;
 		out[i].v = in[i].v;
 		out[i].color = in[i].r | in[i].g<<8 | in[i].b<<16 | (uint32)in[i].a<<24;
-		out[i].x = in[i].position.x;
-		out[i].y = in[i].position.y;
-		out[i].z = in[i].position.z;
+		out[i].x = in[i].position.x - ox;
+		out[i].y = in[i].position.y - oy;
+		out[i].z = in[i].position.z - oz;
 	}
 	if(world)
 		setWorldMatrix(world);
 	else{
-		// world space vertices: make them camera relative here
-		for(int32 i = 0; i < numVertices; i++){
-			out[i].x -= camWorldPos.x;
-			out[i].y -= camWorldPos.y;
-			out[i].z -= camWorldPos.z;
-		}
 		static Matrix ident;
 		ident.setIdentity();
 		setWorldMatrixCameraSpace(&ident);
@@ -1859,6 +2262,7 @@ im3DEnd(void)
 void
 prepareGeometryDraw(void)
 {
+	flushIm2DBatch();
 	flushRenderState();
 	applyDepthBias(1);
 	set3DMatrices();
@@ -1956,6 +2360,7 @@ utilityDialog(int32 (*step)(void))
 void
 motionBlur(int32 alpha)
 {
+	flushIm2DBatch();
 	ensureFrame();
 	if(alpha <= 0 || listFull){
 		blurValid = false;	// start from a fresh copy next time
@@ -2012,11 +2417,143 @@ motionBlur(int32 alpha)
 	blurValid = true;
 }
 
+#define BLOOM_REL (5*FB_SIZE)	// quarter-res 240x136 (stride 256, ~68 KB) eDRAM neon bloom buffer
+
+void
+neonBloom(int32 alpha)
+{
+	flushIm2DBatch();
+	ensureFrame();
+	// Require at least 2048 bytes (512 words) of display-list headroom before switching draw buffer to BLOOM_REL
+	if(alpha <= 0 || listFull || gu_list->current + 512 >= listLimit)
+		return;
+	if(alpha > 48) alpha = 48;
+	uint8 *edram = (uint8*)sceGeEdramGetAddr();
+	void *cur = edram + (uintptr)fbRel[drawIdx];
+	void *bloom = edram + BLOOM_REL;
+
+	const int32 dsStrips = 8;	// 8 * 30 = 240 px wide
+	const int32 usStrips = SCR_WIDTH / 32;	// 15 * 32 = 480 px wide
+	struct SolidVert { uint32 color; int16 x, y, z; int16 pad; };
+	BlurVert *dsV = (BlurVert*)allocFrameMemory(dsStrips * 2 * sizeof(BlurVert));
+	SolidVert *thV = (SolidVert*)allocFrameMemory(2 * sizeof(SolidVert));
+	BlurVert *usV = (BlurVert*)allocFrameMemory(usStrips * 2 * sizeof(BlurVert));
+	if(dsV == nil || thV == nil || usV == nil)
+		return;
+
+	for(int32 i = 0; i < dsStrips; i++){
+		int16 sx0 = (int16)(i * 60), sx1 = (int16)(sx0 + 60);
+		int16 dx0 = (int16)(i * 30), dx1 = (int16)(dx0 + 30);
+		dsV[i*2+0] = { (uint16)sx0, 0, dx0, 0, 0 };
+		dsV[i*2+1] = { (uint16)sx1, SCR_HEIGHT, dx1, 136, 0 };
+	}
+	// Threshold floor (~58/255): clamps dark shadows/asphalt to 0 while keeping sunsets, neon & coronas bright
+	thV[0].color = thV[1].color = 0xFF3A3A3Au;
+	thV[0].x = 0;   thV[0].y = 0;   thV[0].z = 0;
+	thV[1].x = 240; thV[1].y = 136; thV[1].z = 0;
+	for(int32 i = 0; i < usStrips; i++){
+		int16 sx0 = (int16)(i * 16), sx1 = (int16)(sx0 + 16);
+		int16 dx0 = (int16)(i * 32), dx1 = (int16)(dx0 + 32);
+		usV[i*2+0] = { (uint16)sx0, 0, dx0, 0, 0 };
+		usV[i*2+1] = { (uint16)sx1, 136, dx1, SCR_HEIGHT, 0 };
+	}
+
+	forgetGeState();
+	sceGuTexSync();
+	sceGuDisable(GU_DEPTH_TEST);
+	sceGuDepthMask(GU_TRUE);
+	sceGuDisable(GU_ALPHA_TEST);
+	sceGuDisable(GU_CULL_FACE);
+	sceGuDisable(GU_FOG);
+	sceGuDisable(GU_LIGHTING);
+	ge.fog = 0;
+	ge.lighting = 0;
+
+	// Pass 1: Hardware bilinear downsample active 480x272 FB -> 240x136 eDRAM bloom buffer
+	sceGuDrawBufferList(GU_PSM_5650, (void*)BLOOM_REL, 256);
+	sceGuScissor(0, 0, 240, 136);
+	sceGuDisable(GU_BLEND);
+	sceGuEnable(GU_TEXTURE_2D);
+	sceGuTexMode(GU_PSM_5650, 0, 0, 0);
+	sceGuTexImage(0, 512, 512, BUF_WIDTH, cur);
+	sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+	sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+	sceGuTexFlush();
+	drawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, dsStrips * 2, nil, dsV);
+
+	// Pass 2: Subtract dark luma floor inside 240x136 bloom buffer (dst - src, clamped at 0)
+	sceGuDisable(GU_TEXTURE_2D);
+	sceGuEnable(GU_BLEND);
+	sceGuBlendFunc(GU_REVERSE_SUBTRACT, GU_FIX, GU_FIX, 0xFFFFFFu, 0xFFFFFFu);
+	drawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nil, thV);
+
+	// Pass 3: Bilinear additive glow upsample 240x136 -> active 480x272 FB
+	sceGuTexSync();
+	sceGuDrawBufferList(GU_PSM_5650, fbRel[drawIdx], BUF_WIDTH);
+	sceGuScissor(0, 0, SCR_WIDTH, SCR_HEIGHT);
+	sceGuEnable(GU_TEXTURE_2D);
+	sceGuTexMode(GU_PSM_5650, 0, 0, 0);
+	sceGuTexImage(0, 256, 256, 256, bloom);
+	sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+	sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+	sceGuTexFlush();
+	uint32 a = (uint32)alpha;
+	uint32 glowCol = a | (a << 8) | (a << 16);
+	sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, glowCol, 0xFFFFFFu);
+	drawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, usStrips * 2, nil, usV);
+
+	sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+	forgetGeState();
+}
+
+void
+setWaterWaveLayer(bool32 enable, float32 uOff, float32 vOff, float32 uScale, float32 vScale, float32 sinA, float32 cosA, uint8 glowAlpha)
+{
+	ensureFrame();
+	if(enable){
+		if(listFull || gu_list->current + 32 >= listLimit)
+			return;
+		ScePspFMatrix4 m;
+		memset(&m, 0, sizeof(m));
+		m.x.x =  cosA * uScale;
+		m.x.y =  sinA * vScale;
+		m.y.x = -sinA * uScale;
+		m.y.y =  cosA * vScale;
+		m.z.z =  1.0f;
+		m.w.x =  uOff;
+		m.w.y =  vOff;
+		m.w.w =  1.0f;
+		sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 0);
+		sceGuTexProjMapMode(GU_UV);
+		sceGuSetMatrix(GU_TEXTURE, &m);
+		uint32 a = (uint32)glowAlpha;
+		waterWaveGlow = a | (a << 8) | (a << 16);
+		ge.blend = -1;
+		ge.blendSrc = -1;
+	}else{
+		sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+		waterWaveGlow = 0;
+		ge.blend = -1;
+		ge.blendSrc = -1;
+	}
+}
+
 Image*
 grabFrameBuffer(void)
 {
+	// Never call geSync(GU_SYNC_FINISH) while a display list is open (stalled list deadlock)
+	if(frameOpen)
+		return nil;
 	Image *img = Image::create(SCR_WIDTH, SCR_HEIGHT, 32);
+	if(img == nil)
+		return nil;
 	img->allocate();
+	if(img->pixels == nil){
+		img->destroy();
+		return nil;
+	}
 	// the last finished frame
 	geSync();
 	int32 idx = pendingIdx >= 0 ? pendingIdx : dispIdx;
@@ -2066,9 +2603,20 @@ initGE(void)
 	sceGuScissor(0, 0, SCR_WIDTH, SCR_HEIGHT);
 	sceGuEnable(GU_SCISSOR_TEST);
 	sceGuEnable(GU_CLIP_PLANES);
-	sceGuEnable(GU_DITHER);
+	{
+		// Standard 4x4 ordered Bayer matrix for hardware RGB565 dithering
+		static const ScePspIMatrix4 ditherMatrix = {
+			{ -4,  0, -3,  1 },
+			{  2, -2,  3, -1 },
+			{ -3,  1, -4,  0 },
+			{  3, -1,  2, -2 }
+		};
+		sceGuSetDither(&ditherMatrix);
+		sceGuEnable(GU_DITHER);
+	}
 	sceGuShadeModel(GU_SMOOTH);
 	sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+	sceGuTexLevelMode(GU_TEXTURE_AUTO, -0.35f);
 	sceGuTexScale(1.0f, 1.0f);
 	sceGuTexOffset(0.0f, 0.0f);
 	sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
@@ -2089,9 +2637,7 @@ initGE(void)
 	}
 	sceGuClearColor(0);
 	sceGuClearDepth(0);
-	if(wbHold == 0)
-		wbHold = cachedAddr(gu_list->current);
-	sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
+	guClearTracked(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
 	sceGuFinish();
 	geSync();
 	sceDisplayWaitVblankStart();

@@ -137,6 +137,26 @@ struct MixChannel
 };
 static MixChannel channels[NUM_CHANNELS];
 
+// Lock-free staging slot per channel so InitialiseChannel() / StartChannel() on
+// the game thread never block DMAudio.Service() waiting on mixLock while the
+// higher-priority audio_mix thread is mixing a block.
+struct PendingChannel
+{
+	const int16 *data;
+	uint32 length;
+	uint32 step;
+	uint32 freq;
+	int32 loopStart, loopEnd;
+	uint32 loopCount;
+	int32 sfx;
+	volatile uint8 writing;		// 1 while game thread is mutating fields
+	volatile bool staged;		// InitialiseChannel() called, awaiting StartChannel()
+	volatile bool start;		// StartChannel() committed, awaiting mixerMain() pickup
+	volatile uint32 readyGen;
+	uint32 appliedGen;
+};
+static PendingChannel pendingCh[NUM_CHANNELS];
+
 static void
 updateChannelVolume(cSampleManager *sm, MixChannel *c, uint8 effectsVol, uint8 fadeVol)
 {
@@ -949,6 +969,24 @@ mixerMain(SceSize, void*)
 		sceKernelWaitSema(mixLock, 1, NULL);
 		for(int i = 0; i < NUM_CHANNELS; i++){
 			MixChannel *c = &channels[i];
+			PendingChannel *p = &pendingCh[i];
+			if(p->readyGen != p->appliedGen && !p->writing){
+				uint32 gen = p->readyGen;
+				__sync_synchronize();
+				c->data = p->data;
+				c->length = p->length;
+				c->pos = 0;
+				c->frac = 0;
+				c->freq = p->freq;
+				c->step = p->step;
+				c->loopStart = p->loopStart;
+				c->loopEnd = p->loopEnd;
+				c->loopCount = p->loopCount;
+				c->sfx = p->sfx;
+				c->playing = p->start && (c->data != nil);
+				p->start = false;
+				p->appliedGen = gen;
+			}
 			if(c->playing && c->data && (c->volL || c->volR))
 				mixChannel(c);
 			else if(c->playing && c->data){
@@ -1032,6 +1070,7 @@ cSampleManager::Initialise(void)
 	m_nMusicFadeVolume = MAX_VOLUME;
 	m_nMonoMode = 0;
 	memset(channels, 0, sizeof(channels));
+	memset(pendingCh, 0, sizeof(pendingCh));
 	for(int32 i = 0; i < MAX_PEDSFX; i++)
 		nPedSlotSfx[i] = NO_SAMPLE;
 	nCurrentPedSlot = 0;
@@ -1106,9 +1145,9 @@ cSampleManager::Initialise(void)
 	}
 	if(pspTune.audioRate != 44100){
 		// lower output rates (LCS/VCS-like sound) mix fewer samples:
-		// blocks of about 23 ms, a multiple of 64 samples
+		// 768 samples at 16 kHz = 48 ms cadence (halves audio_mix preemption)
 		OUT_RATE = pspTune.audioRate;
-		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 384 : 256;
+		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 768 : 256;
 		int r = sceAudioSRCChReserve(MIX_SAMPLES, OUT_RATE, 2);
 		if(r >= 0){
 			useSRC = true;
@@ -1268,9 +1307,15 @@ serviceIoQueue(void)
 		case IOQ_PEDCOMMENT:{
 			uint8 *dst = pedSlotData + PED_BLOCKSIZE*r.slot;
 			lockMix();
-			for(int i = 0; i < NUM_CHANNELS; i++)
+			for(int i = 0; i < NUM_CHANNELS; i++){
 				if(channels[i].data == (int16*)dst)
 					channels[i].playing = false;
+				if(pendingCh[i].data == (int16*)dst){
+					pendingCh[i].start = false;
+					pendingCh[i].staged = false;
+					pendingCh[i].data = nil;
+				}
+			}
 			unlockMix();
 			if(readSfx(samples[r.sfx].nOffset, dst, samples[r.sfx].nSize)){
 				__sync_synchronize();
@@ -1281,9 +1326,15 @@ serviceIoQueue(void)
 		}
 		case IOQ_PLAYERTALK:
 			lockMix();
-			for(int i = 0; i < NUM_CHANNELS; i++)
+			for(int i = 0; i < NUM_CHANNELS; i++){
 				if(channels[i].data == (int16*)gPlayerTalkData)
 					channels[i].playing = false;
+				if(pendingCh[i].data == (int16*)gPlayerTalkData){
+					pendingCh[i].start = false;
+					pendingCh[i].staged = false;
+					pendingCh[i].data = nil;
+				}
+			}
 			gPlayerTalkSfx = UINT32_MAX;
 			unlockMix();
 			if(readSfx(samples[r.sfx].nOffset, gPlayerTalkData, samples[r.sfx].nSize)){
@@ -1315,9 +1366,12 @@ void cSampleManager::SetChannelReverbFlag(uint32 nChannel, bool8 nReverbFlag) { 
 static bool
 sampleInUse(const int16 *data)
 {
-	for(int i = 0; i < NUM_CHANNELS; i++)
+	for(int i = 0; i < NUM_CHANNELS; i++){
 		if(channels[i].playing && channels[i].data == data)
 			return true;
+		if((pendingCh[i].staged || pendingCh[i].start) && pendingCh[i].data == data)
+			return true;
+	}
 	return false;
 }
 
@@ -1383,12 +1437,23 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 			return;
 		}
 		lockMix();
+		if(sampleCache[oldest].data == nil || sampleInUse(sampleCache[oldest].data)){
+			unlockMix();
+			cs->loading = 0;
+			return;
+		}
 		// channels that were set up with it but aren't playing forget it
-		for(int i = 0; i < NUM_CHANNELS; i++)
+		for(int i = 0; i < NUM_CHANNELS; i++){
 			if(channels[i].data == sampleCache[oldest].data){
 				channels[i].playing = false;
 				channels[i].data = nil;
 			}
+			if(pendingCh[i].data == sampleCache[oldest].data){
+				pendingCh[i].start = false;
+				pendingCh[i].staged = false;
+				pendingCh[i].data = nil;
+			}
+		}
 		int16 *old = sampleCache[oldest].data;
 		sampleCache[oldest].data = nil;
 		unlockMix();
@@ -1433,18 +1498,31 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	if(data == nil)
 		return FALSE;
 	MixChannel *c = &channels[nChannel];
+	PendingChannel *p = &pendingCh[nChannel];
 	lockMix();
+	if(nSfx < SAMPLEBANK_MAX){
+		// Re-read under mixLock so audio_decode cannot free this cache slot between getSample() and staging
+		data = sampleCache[nSfx].data;
+		if(data == nil){
+			unlockMix();
+			return FALSE;
+		}
+	}
+	p->writing = 1;
+	__sync_synchronize();
 	c->playing = false;
-	c->data = data;
-	c->length = m_aSamples[nSfx].nSize / 2;
-	c->pos = 0;
-	c->frac = 0;
-	c->freq = m_aSamples[nSfx].nFrequency;
-	c->step = ((uint64)c->freq << 16) / OUT_RATE;
-	c->loopStart = 0;
-	c->loopEnd = -1;
-	c->loopCount = 1;
-	c->sfx = nSfx;
+	p->start = false;
+	p->data = data;
+	p->length = m_aSamples[nSfx].nSize / 2;
+	p->freq = m_aSamples[nSfx].nFrequency;
+	p->step = ((uint64)p->freq << 16) / OUT_RATE;
+	p->loopStart = 0;
+	p->loopEnd = -1;
+	p->loopCount = 1;
+	p->sfx = nSfx;
+	p->staged = true;
+	__sync_synchronize();
+	p->writing = 0;
 	unlockMix();
 	statInitOk++;
 	return TRUE;
@@ -1476,35 +1554,81 @@ void
 cSampleManager::SetChannelFrequency(uint32 nChannel, uint32 nFreq)
 {
 	if(nChannel >= NUM_CHANNELS) return;
+	uint32 step = ((uint64)nFreq << 16) / OUT_RATE;
+	PendingChannel *p = &pendingCh[nChannel];
+	if(p->staged || p->start){
+		p->writing = 1;
+		__sync_synchronize();
+		p->freq = nFreq;
+		p->step = step;
+		__sync_synchronize();
+		p->writing = 0;
+	}
 	channels[nChannel].freq = nFreq;
-	channels[nChannel].step = ((uint64)nFreq << 16) / OUT_RATE;
+	channels[nChannel].step = step;
 }
 
 void
 cSampleManager::SetChannelLoopPoints(uint32 nChannel, uint32 nLoopStart, int32 nLoopEnd)
 {
 	if(nChannel >= NUM_CHANNELS) return;
-	channels[nChannel].loopStart = nLoopStart / (DIGITALBITS / 8);
-	channels[nChannel].loopEnd = nLoopEnd < 0 ? -1 : nLoopEnd / (DIGITALBITS / 8);
+	int32 ls = nLoopStart / (DIGITALBITS / 8);
+	int32 le = nLoopEnd < 0 ? -1 : nLoopEnd / (DIGITALBITS / 8);
+	PendingChannel *p = &pendingCh[nChannel];
+	if(p->staged || p->start){
+		p->writing = 1;
+		__sync_synchronize();
+		p->loopStart = ls;
+		p->loopEnd = le;
+		__sync_synchronize();
+		p->writing = 0;
+	}
+	channels[nChannel].loopStart = ls;
+	channels[nChannel].loopEnd = le;
 }
 
 void
 cSampleManager::SetChannelLoopCount(uint32 nChannel, uint32 nLoopCount)
 {
 	if(nChannel >= NUM_CHANNELS) return;
+	PendingChannel *p = &pendingCh[nChannel];
+	if(p->staged || p->start){
+		p->writing = 1;
+		__sync_synchronize();
+		p->loopCount = nLoopCount;
+		__sync_synchronize();
+		p->writing = 0;
+	}
 	channels[nChannel].loopCount = nLoopCount;
 }
 
 bool8
 cSampleManager::GetChannelUsedFlag(uint32 nChannel)
 {
-	return nChannel < NUM_CHANNELS && channels[nChannel].playing;
+	return nChannel < NUM_CHANNELS && (channels[nChannel].playing || pendingCh[nChannel].start);
 }
 
 void
 cSampleManager::StartChannel(uint32 nChannel)
 {
-	if(nChannel >= NUM_CHANNELS || channels[nChannel].data == nil) return;
+	if(nChannel >= NUM_CHANNELS) return;
+	PendingChannel *p = &pendingCh[nChannel];
+	if(p->staged){
+		if(p->data == nil){
+			p->staged = false;
+			return;
+		}
+		statStart++;
+		p->writing = 1;
+		__sync_synchronize();
+		p->start = true;
+		p->staged = false;
+		p->readyGen++;
+		__sync_synchronize();
+		p->writing = 0;
+		return;
+	}
+	if(channels[nChannel].data == nil) return;
 	statStart++;
 	channels[nChannel].pos = 0;
 	channels[nChannel].frac = 0;
@@ -1515,6 +1639,8 @@ void
 cSampleManager::StopChannel(uint32 nChannel)
 {
 	if(nChannel >= NUM_CHANNELS) return;
+	pendingCh[nChannel].start = false;
+	pendingCh[nChannel].staged = false;
 	channels[nChannel].playing = false;
 }
 

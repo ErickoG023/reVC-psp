@@ -200,18 +200,20 @@ CClouds::Render(void)
 	int r = CTimeCycle::GetLowCloudsRed() * lowcloudintensity;
 	int g = CTimeCycle::GetLowCloudsGreen() * lowcloudintensity;
 	int b = CTimeCycle::GetLowCloudsBlue() * lowcloudintensity;
-	for(int cloudtype = 0; cloudtype < 3; cloudtype++){
-		for(i = cloudtype; i < 12; i += 3){
+	if((r | g | b) != 0){
+		for(int cloudtype = 0; cloudtype < 3; cloudtype++){
 			RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[cloudtype]));
-			RwV3d pos = { 800.0f*LowCloudsX[i], 800.0f*LowCloudsY[i], 60.0f*LowCloudsZ[i] };
-			worldpos.x = campos.x + pos.x;
-			worldpos.y = campos.y + pos.y;
-			worldpos.z = 40.0f + pos.z;
-			if(CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false))
-				CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(screenpos.x, screenpos.y, screenpos.z,
-					szx*320.0f, szy*40.0f, r, g, b, 255, 1.0f/screenpos.z, ms_cameraRoll, 255);
+			for(i = cloudtype; i < 12; i += 3){
+				RwV3d pos = { 800.0f*LowCloudsX[i], 800.0f*LowCloudsY[i], 60.0f*LowCloudsZ[i] };
+				worldpos.x = campos.x + pos.x;
+				worldpos.y = campos.y + pos.y;
+				worldpos.z = 40.0f + pos.z;
+				if(CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false))
+					CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(screenpos.x, screenpos.y, screenpos.z,
+						szx*320.0f, szy*40.0f, r, g, b, 255, 1.0f/screenpos.z, ms_cameraRoll, 255);
+			}
+			CSprite::FlushSpriteBuffer();
 		}
-		CSprite::FlushSpriteBuffer();
 	}
 
 	// Fluffy clouds
@@ -220,7 +222,8 @@ CClouds::Render(void)
 	int fluffyalpha = 160 * (1.0f - Max(CWeather::Foggyness, CWeather::ExtraSunnyness));
 	if(fluffyalpha != 0){
 		static bool bCloudOnScreen[37];
-		float sundist, hilight;
+		float sundist = (float)SCREEN_WIDTH, hilight = 0.0f;
+		bool anyHilight = false;
 
 		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
@@ -250,6 +253,8 @@ CClouds::Render(void)
 					bb = bb*(1.0f-hilight) + 190*hilight;
 					if(sundist < SCREEN_WIDTH/10)
 						CCoronas::SunBlockedByClouds = true;
+					if(sundist < SCREEN_WIDTH/3 && (int)(200.0f*hilight) > 0)
+						anyHilight = true;
 				}else
 					hilight = 0.0f;
 				CSprite::RenderBufferedOneXLUSprite_Rotate_2Colours(screenpos.x, screenpos.y, screenpos.z,
@@ -264,37 +269,39 @@ CClouds::Render(void)
 		}
 		CSprite::FlushSpriteBuffer();
 
-		// Highlights
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
-		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[3]));
+		// Highlights (skip entire pass when no cloud is near the sun or highlight intensity is zero)
+		if(anyHilight && sundist < SCREEN_WIDTH/3 && (int)(200.0f*hilight) > 0){
+			RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
+			RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
+			RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[3]));
 
-		for(i = 0; i < 37; i++){
-			RwV3d pos = { 2.0f*CoorsOffsetX[i], 2.0f*CoorsOffsetY[i], 40.0f*CoorsOffsetZ[i] + 40.0f };
-			worldpos.x = pos.x*rot_cos + pos.y*rot_sin + campos.x;
-			worldpos.y = pos.x*rot_sin + pos.y*rot_cos + campos.y;
-			worldpos.z = pos.z;
-			if(bCloudOnScreen[i] && CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false)){
-				if(sundist < SCREEN_WIDTH/3){
+			for(i = 0; i < 37; i++){
+				RwV3d pos = { 2.0f*CoorsOffsetX[i], 2.0f*CoorsOffsetY[i], 40.0f*CoorsOffsetZ[i] + 40.0f };
+				worldpos.x = pos.x*rot_cos + pos.y*rot_sin + campos.x;
+				worldpos.y = pos.x*rot_sin + pos.y*rot_cos + campos.y;
+				worldpos.z = pos.z;
+				if(bCloudOnScreen[i] && CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false)){
 					CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(screenpos.x, screenpos.y, screenpos.z,
 						szx*30.0f, szy*30.0f,
 						200*hilight, 0, 0, 255, 1.0f/screenpos.z,
 						1.7f - CGeneral::GetATanOfXY(screenpos.x-CCoronas::SunScreenX, screenpos.y-CCoronas::SunScreenY) + CClouds::ms_cameraRoll, 255);
 				}
 			}
+			CSprite::FlushSpriteBuffer();
 		}
-		CSprite::FlushSpriteBuffer();
 	}
 
 	// Rainbow
 	if(CWeather::Rainbow != 0.0f){
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
 		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCoronaTexture[0]));
 		for(i = 0; i < 6; i++){
 			RwV3d pos = { i*1.5f, 100.0f, 5.0f };
 			RwV3dAdd(&worldpos, &campos, &pos);
 			if(CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false))
 				CSprite::RenderBufferedOneXLUSprite(screenpos.x, screenpos.y, screenpos.z,
-					2.0f*szx, 50.0*szy,
+					2.0f*szx, 50.0f*szy,
 					BowRed[i]*CWeather::Rainbow, BowGreen[i]*CWeather::Rainbow, BowBlue[i]*CWeather::Rainbow,
 					255, 1.0f/screenpos.z, 255);
 
@@ -356,9 +363,21 @@ CClouds::RenderBackground(int16 topred, int16 topgreen, int16 topblue,
 	}else{
 		ms_horizonZ = CSprite::CalcHorizonCoors();
 
+#ifdef PSP
+		int fogr, fogg, fogb;
+		if(topred == 255 && topgreen == 255 && topblue == 255 &&
+		   botred == 255 && botgreen == 255 && botblue == 255){
+			fogr = 255; fogg = 255; fogb = 255;
+		}else{
+			fogr = CTimeCycle::GetFogRed();
+			fogg = CTimeCycle::GetFogGreen();
+			fogb = CTimeCycle::GetFogBlue();
+		}
+#else
 		int fogr = (topred + 2 * botred) / 3;
 		int fogg = (topgreen + 2 * botgreen) / 3;
 		int fogb = (topblue + 2 * botblue) / 3;
+#endif
 
 		// Draw top/bottom gradient
 		float gradheight = SCREEN_HEIGHT/2.0f;

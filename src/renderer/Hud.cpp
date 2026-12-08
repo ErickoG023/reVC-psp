@@ -563,6 +563,24 @@ void CHud::Draw()
 					Sprites[sprite].Draw(CRect(rect), CRGBA(255, 255, 255, 255),
 						0.99f, 0.99f,  0.01f, 0.99f,  0.99f, 0.01f,  0.01f, 0.01f);
 
+#ifdef PSP
+					// Mask widescreen side margins outside circular sniper/laser scopes on 16:9 (480x272)
+					if (sprite == HUD_SITESNIPER || sprite == HUD_SITELASER) {
+						float scopeL = SCREEN_WIDTH / 2.0f - xOffset;
+						float scopeR = SCREEN_WIDTH / 2.0f + xOffset;
+						float scopeT = SCREEN_HEIGHT / 2.0f - yOffset;
+						float scopeB = SCREEN_HEIGHT / 2.0f + yOffset;
+						if (scopeL > 0.0f)
+							CSprite2d::DrawRect(CRect(0.0f, 0.0f, scopeL + 1.0f, SCREEN_HEIGHT), CRGBA(0, 0, 0, 255));
+						if (scopeR < SCREEN_WIDTH)
+							CSprite2d::DrawRect(CRect(scopeR - 1.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(0, 0, 0, 255));
+						if (scopeT > 0.0f)
+							CSprite2d::DrawRect(CRect(scopeL, 0.0f, scopeR, scopeT + 1.0f), CRGBA(0, 0, 0, 255));
+						if (scopeB < SCREEN_HEIGHT)
+							CSprite2d::DrawRect(CRect(scopeL, scopeB - 1.0f, scopeR, SCREEN_HEIGHT), CRGBA(0, 0, 0, 255));
+					}
+#endif
+
 					CVector dotPos;
 					float size = 25.0f;
 					if (FindPlayerPed()->GetWeapon()->m_eWeaponType == WEAPONTYPE_LASERSCOPE && FindPlayerPed()->GetWeapon()->LaserScopeDot(&dotPos, &size)) {
@@ -635,13 +653,21 @@ void CHud::Draw()
 			CFont::SetBackGroundOnlyTextOff();
 			CFont::SetFontStyle(FONT_HEADING);
 			CFont::SetPropOff();
+#ifdef PSP
+			CFont::SetDropShadowPosition(1);
+#else
 			CFont::SetDropShadowPosition(2);
+#endif
 			CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
 			MONEY_COLOR.a = alpha;
 			CFont::SetColor(MONEY_COLOR);
 
 			if (FrontEndMenuManager.m_PrefsShowHud) {
+#ifdef PSP
+				CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(116.0f), SCREEN_SCALE_Y(41.0f), sPrint);
+#else
 				CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f), SCREEN_SCALE_Y(43.0f), sPrint);
+#endif
 			}
 		}
 
@@ -688,7 +714,11 @@ void CHud::Draw()
 					RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 					if (FrontEndMenuManager.m_PrefsShowHud)
 						Sprites[WeaponType].Draw(
+#ifdef PSP
+							CRect(SCREEN_SCALE_FROM_RIGHT(104.0f), SCREEN_SCALE_Y(22.0f), SCREEN_SCALE_FROM_RIGHT(30.0f), SCREEN_SCALE_Y(96.0f)),
+#else
 							CRect(SCREEN_SCALE_FROM_RIGHT(99.0f), SCREEN_SCALE_Y(27.0f), SCREEN_SCALE_FROM_RIGHT(35.0f), SCREEN_SCALE_Y(91.0f)),
+#endif
 							CRGBA(255, 255, 255, alpha),
 							0.015f, 0.015f,
 							1.0f, 0.0f,
@@ -713,7 +743,11 @@ void CHud::Draw()
 							static CSprite2d sprite;
 							sprite.m_pTexture = weaponIcon;
 							sprite.Draw(
+#ifdef PSP
+								CRect(SCREEN_SCALE_FROM_RIGHT(104.0f), SCREEN_SCALE_Y(22.0f), SCREEN_SCALE_FROM_RIGHT(30.0f), SCREEN_SCALE_Y(96.0f)),
+#else
 								CRect(SCREEN_SCALE_FROM_RIGHT(99.0f), SCREEN_SCALE_Y(27.0f), SCREEN_SCALE_FROM_RIGHT(35.0f), SCREEN_SCALE_Y(91.0f)),
+#endif
 								CRGBA(255, 255, 255, alpha),
 								0.015f, 0.015f,
 								1.0f, 0.0f,
@@ -726,7 +760,11 @@ void CHud::Draw()
 				}
 
 				CFont::SetBackgroundOff();
+#ifdef PSP
+				CFont::SetScale(SCREEN_SCALE_X(0.58f), SCREEN_SCALE_Y(0.92f));
+#else
 				CFont::SetScale(SCREEN_SCALE_X(0.5f), SCREEN_SCALE_Y(0.8f));
+#endif
 				CFont::SetJustifyOff();
 				CFont::SetCentreOn();
 				CFont::SetCentreSize(SCREEN_STRETCH_X(DEFAULT_SCREEN_WIDTH));
@@ -735,12 +773,20 @@ void CHud::Draw()
 				CFont::SetFontStyle(FONT_STANDARD);
 
 				if (Min(9999, TotalAmmo - AmmoInClip) != 9999 && !CDarkel::FrenzyOnGoing() && weaponInfo->m_nWeaponSlot > 1 && weapon->m_eWeaponType != WEAPONTYPE_DETONATOR) {
+#ifdef PSP
+					CFont::SetDropShadowPosition(1);
+#else
 					CFont::SetDropShadowPosition(2);
+#endif
 					CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
 					AMMO_COLOR.a = alpha;
 					CFont::SetColor(AMMO_COLOR);
 					if (FrontEndMenuManager.m_PrefsShowHud)
+#ifdef PSP
+						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(67.0f), SCREEN_SCALE_Y(96.0f), sPrint);
+#else
 						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(66.0f), SCREEN_SCALE_Y(90.0f), sPrint);
+#endif
 					CFont::SetDropShadowPosition(0);
 				}
 			}
@@ -765,7 +811,11 @@ void CHud::Draw()
 			CFont::SetRightJustifyOn();
 			CFont::SetPropOff();
 			CFont::SetFontStyle(FONT_HEADING);
+#ifdef PSP
+			CFont::SetDropShadowPosition(1);
+#else
 			CFont::SetDropShadowPosition(2);
+#endif
 			CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 
 			if (m_ItemToFlash == ITEM_HEALTH && FRAMECOUNTER & 8
@@ -785,12 +835,20 @@ void CHud::Draw()
 
 					CFont::SetColor(HEALTH_COLOR);
 					if (FrontEndMenuManager.m_PrefsShowHud) {
+#ifdef PSP
+						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(116.0f), SCREEN_SCALE_Y(66.0f), sPrint);
+
+						if (!CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastHealthLoss || CTimer::GetTimeInMilliseconds() > CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastHealthLoss + 2000 || FRAMECOUNTER & 4) {
+							CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(116.0f + 60.0f), SCREEN_SCALE_Y(66.0f), sPrintIcon);
+						}
+#else
 						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f), SCREEN_SCALE_Y(65.0f), sPrint);
 
 						if (!CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastHealthLoss || CTimer::GetTimeInMilliseconds() > CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastHealthLoss + 2000 || FRAMECOUNTER & 4) {
 							// CFont::SetColor(HEALTH_COLOR);
 							CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f + 54.0f), SCREEN_SCALE_Y(65.0f), sPrintIcon);
 						}
+#endif
 					}
 				}
 			}
@@ -811,13 +869,20 @@ void CHud::Draw()
 
 					CFont::SetColor(ARMOUR_COLOR);
 					if (FrontEndMenuManager.m_PrefsShowHud) {
+#ifdef PSP
+						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(198.0f), SCREEN_SCALE_Y(66.0f), sPrint);
 
+						if (!CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastArmourLoss || CTimer::GetTimeInMilliseconds() > CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastArmourLoss + 2000 || FRAMECOUNTER & 4) {
+							CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(198.0f + 58.0f), SCREEN_SCALE_Y(66.0f), sPrintIcon);
+						}
+#else
 						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(182.0f), SCREEN_SCALE_Y(65.0f), sPrint);
 
 						if (!CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastArmourLoss || CTimer::GetTimeInMilliseconds() > CWorld::Players[CWorld::PlayerInFocus].m_nTimeLastArmourLoss + 2000 || FRAMECOUNTER & 4) {
 							// CFont::SetColor(ARMOUR_COLOR);
 							CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(182.0f + 52.0f), SCREEN_SCALE_Y(65.0f), sPrintIcon);
 						}
+#endif
 					}
 				}
 			}
@@ -846,23 +911,30 @@ void CHud::Draw()
 
 			for (int i = 0; i < 6; i++) {
 				if (FrontEndMenuManager.m_PrefsShowHud) {
+#ifdef PSP
+					float starX = SCREEN_SCALE_FROM_RIGHT(116.0f + 26.0f * i);
+					float starY = SCREEN_SCALE_Y(93.0f);
+#else
+					float starX = SCREEN_SCALE_FROM_RIGHT(110.0f + 23.0f * i);
+					float starY = SCREEN_SCALE_Y(87.0f);
+#endif
 					if (playerPed->m_pWanted->GetWantedLevel() > i
 						&& (CTimer::GetTimeInMilliseconds() > playerPed->m_pWanted->m_nLastWantedLevelChange
 							+ 2000 || FRAMECOUNTER & 4)) {
 
 						WANTED_COLOR.a = alpha;
 						CFont::SetColor(WANTED_COLOR);
-						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f + 23.0f * i), SCREEN_SCALE_Y(87.0f), sPrintIcon);
+						CFont::PrintString(starX, starY, sPrintIcon);
 
 					} else if (playerPed->m_pWanted->m_nMinWantedLevel > i && FRAMECOUNTER & 4) {
 						WANTED_COLOR_FLASH.a = alpha;
 						CFont::SetColor(WANTED_COLOR_FLASH);
-						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f + 23.0f * i), SCREEN_SCALE_Y(87.0f), sPrintIcon);
+						CFont::PrintString(starX, starY, sPrintIcon);
 
 					} else if (playerPed->m_pWanted->GetWantedLevel() <= i) {
 						NOTWANTED_COLOR.a = alpha;
 						CFont::SetColor(NOTWANTED_COLOR);
-						CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(110.0f + 23.0f * i), SCREEN_SCALE_Y(87.0f), sPrintIcon);
+						CFont::PrintString(starX, starY, sPrintIcon);
 					}
 				}
 			}
@@ -991,10 +1063,17 @@ void CHud::Draw()
 					CFont::SetPropOn();
 					CFont::SetBackgroundOff();
 
+#ifdef PSP
+					if (FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH)
+						CFont::SetScale(SCREEN_SCALE_X(1.90f * 0.8f), SCREEN_SCALE_Y(2.00f));
+					else
+						CFont::SetScale(SCREEN_SCALE_X(1.90f), SCREEN_SCALE_Y(2.00f));
+#else
 					if (FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH)
 						CFont::SetScale(SCREEN_SCALE_X(1.7f * 0.8f), SCREEN_SCALE_Y(1.8f));
 					else
 						CFont::SetScale(SCREEN_SCALE_X(1.7f), SCREEN_SCALE_Y(1.8f));
+#endif
 
 					CFont::SetSlantRefPoint(SCREEN_SCALE_FROM_RIGHT(32.0f), SCREEN_SCALE_FROM_BOTTOM(128.0f));
 					CFont::SetSlant(0.15f);
@@ -1002,7 +1081,11 @@ void CHud::Draw()
 					CFont::SetRightJustifyOn();
 					CFont::SetRightJustifyWrap(0.0f);
 					CFont::SetBackGroundOnlyTextOff();
+#ifdef PSP
+					CFont::SetDropShadowPosition(1);
+#else
 					CFont::SetDropShadowPosition(2);
+#endif
 					CFont::SetDropColor(CRGBA(0, 0, 0, fZoneAlpha));
 					CFont::SetFontStyle(FONT_BANK);
 					CFont::SetColor(CRGBA(ZONE_COLOR.r, ZONE_COLOR.g, ZONE_COLOR.b, fZoneAlpha));
@@ -1091,10 +1174,17 @@ void CHud::Draw()
 					CFont::SetPropOn();
 					CFont::SetBackgroundOff();
 
+#ifdef PSP
+					if (FrontEndMenuManager.m_PrefsLanguage != CMenuManager::LANGUAGE_ITALIAN && FrontEndMenuManager.m_PrefsLanguage != CMenuManager::LANGUAGE_SPANISH)
+						CFont::SetScale(SCREEN_SCALE_X(1.90f), SCREEN_SCALE_Y(2.00f));
+					else
+						CFont::SetScale(SCREEN_SCALE_X(1.90f * 0.85f), SCREEN_SCALE_Y(2.00f));
+#else
 					if (FrontEndMenuManager.m_PrefsLanguage != CMenuManager::LANGUAGE_ITALIAN && FrontEndMenuManager.m_PrefsLanguage != CMenuManager::LANGUAGE_SPANISH)
 						CFont::SetScale(SCREEN_SCALE_X(1.7f), SCREEN_SCALE_Y(1.8f));
 					else
 						CFont::SetScale(SCREEN_SCALE_X(1.7f * 0.85f), SCREEN_SCALE_Y(1.8f));
+#endif
 
 					CFont::SetSlantRefPoint(SCREEN_SCALE_FROM_RIGHT(32.0f), SCREEN_SCALE_FROM_BOTTOM(105.0f));
 					CFont::SetSlant(0.15f);
@@ -1103,7 +1193,11 @@ void CHud::Draw()
 					CFont::SetRightJustifyWrap(0.0f);
 					CFont::SetBackGroundOnlyTextOff();
 					CFont::SetFontStyle(FONT_BANK);
+#ifdef PSP
+					CFont::SetDropShadowPosition(1);
+#else
 					CFont::SetDropShadowPosition(2);
+#endif
 					CFont::SetColor(CRGBA(VEHICLE_COLOR.r, VEHICLE_COLOR.g, VEHICLE_COLOR.b, fVehicleAlpha));
 					CFont::SetDropColor(CRGBA(0, 0, 0, fVehicleAlpha));
 
@@ -1133,7 +1227,11 @@ void CHud::Draw()
 			CFont::SetFontStyle(FONT_HEADING);
 			CFont::SetRightJustifyOn();
 			CFont::SetRightJustifyWrap(0.0f);
+#ifdef PSP
+			CFont::SetDropShadowPosition(1);
+#else
 			CFont::SetDropShadowPosition(2);
+#endif
 			CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 
 			sprintf(sTemp, "%02d:%02d", CClock::GetHours(), CClock::GetMinutes());
@@ -1141,7 +1239,11 @@ void CHud::Draw()
 
 			CFont::SetColor(CLOCK_COLOR);
 			if (FrontEndMenuManager.m_PrefsShowHud)
+#ifdef PSP
+				CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(116.0f), SCREEN_SCALE_Y(22.0f), sPrint);
+#else
 				CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(111.0f), SCREEN_SCALE_Y(22.0f), sPrint);
+#endif
 		}
 
 #endif // !N3DS
@@ -1307,6 +1409,7 @@ void CHud::Draw()
 			}
 			CRadar::DrawBlips();
 #ifdef PSP
+			RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 			pspProf[26] += pspTimeUs() - pspRadarT;
 #endif
 		}
@@ -1425,9 +1528,20 @@ void CHud::Draw()
 				onceItWasWidescreen = true;
 				
 				if (FrontEndMenuManager.m_PrefsShowSubtitles || !CCutsceneMgr::IsRunning()) {
+#ifdef PSP
+					CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+					CFont::SetDropShadowPosition(-1); // crisp 1 px 4-way black outline
+					CFont::SetCentreSize(430.0f);
+					CFont::SetWrapx(455.0f);
+					CFont::SetScale(SCREEN_SCALE_X(0.58f), SCREEN_SCALE_Y(1.15f));
+					int numLines = CFont::GetNumberLines(SCREEN_WIDTH * 0.5f, 228.0f, m_Message);
+					float subY = numLines <= 1 ? 244.0f : (numLines == 2 ? 232.0f : 220.0f);
+					CFont::PrintString(SCREEN_WIDTH * 0.5f, subY, m_Message);
+#else
 					CFont::SetCentreSize(SCREEN_WIDTH - SCREEN_SCALE_X(60.0f));
 					CFont::SetScale(SCREEN_SCALE_X(0.58f), SCREEN_SCALE_Y(1.2f));
 					CFont::PrintString(SCREEN_WIDTH / 2.f, SCREEN_SCALE_FROM_BOTTOM(80.0f), m_Message);
+#endif
 				}
 			} else {
 				if (onceItWasWidescreen)
@@ -1435,11 +1549,19 @@ void CHud::Draw()
 
 				onceItWasWidescreen = false;
 				CFont::DrawFonts();
+#ifdef PSP
+				CFont::SetDropShadowPosition(-1); // crisp 1 px 4-way black outline
+#else
 				CFont::SetDropShadowPosition(2);
+#endif
 				CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 				CFont::SetScale(SCREEN_SCALE_X(0.58f), SCREEN_SCALE_Y(1.22f));
 
+#ifdef PSP
+				float radarBulge = SCREEN_SCALE_X(158.0f);
+#else
 				float radarBulge = SCREEN_SCALE_X(140.0f) + SCREEN_SCALE_X(8.0f);
+#endif
 				float rectWidth = SCREEN_WIDTH - SCREEN_SCALE_X(20.0f) - SCREEN_SCALE_X(8.0f) - radarBulge;
 				CFont::SetCentreSize(rectWidth);
 
@@ -1538,7 +1660,11 @@ void CHud::Draw()
 						CFont::SetScale(SCREEN_SCALE_X(0.52f) * 1.35f, SCREEN_SCALE_Y(1.1f) * 1.25f);
 #endif
 					else
+#ifdef PSP
+						CFont::SetScale(SCREEN_SCALE_X(0.59f), SCREEN_SCALE_Y(1.25f));
+#else
 						CFont::SetScale(SCREEN_SCALE_X(0.52f), SCREEN_SCALE_Y(1.1f));
+#endif
 
 					CFont::DrawFonts();
 					CFont::SetColor(CRGBA(175, 175, 175, 255));
@@ -1548,7 +1674,11 @@ void CHud::Draw()
 						CFont::SetWrapx(SCREEN_SCALE_X(229.0f + 34.0f - 4.0f));
 					else
 #endif
+#ifdef PSP
+						CFont::SetWrapx(SCREEN_SCALE_X(235.0f + 30.0f));
+#else
 						CFont::SetWrapx(SCREEN_SCALE_X(200.0f + 34.0f - 4.0f));
+#endif
 					CFont::SetFontStyle(FONT_LOCALE(FONT_STANDARD));
 					CFont::SetBackgroundOn();
 					CFont::SetBackGroundOnlyTextOff();
@@ -1659,6 +1789,41 @@ void CHud::Draw()
 			BigMessageInUse[2] = 0.0f;
 		}
 	}
+
+#ifdef PSP
+	if ((pspFpsCounterMenu != 0 || pspHudFpsVisible != 0) && !FrontEndMenuManager.m_bMenuActive) {
+		static char s_fpsBuf[16];
+		static wchar s_fpsWbuf[16];
+		static uint32 s_lastFpsRefreshMs = 0;
+		uint32 nowMs = CTimer::GetTimeInMillisecondsPauseMode();
+		// Refresh displayed integer FPS every ~333 ms from the EMA-smoothed pspHudFps
+		// so digits stay readable and never flicker (zero per-frame heap allocations).
+		if (s_fpsWbuf[0] == 0 || (uint32)(nowMs - s_lastFpsRefreshMs) >= 333u) {
+			s_lastFpsRefreshMs = nowMs;
+			int fpsInt = (int)(pspHudFps + 0.5f);
+			if (fpsInt < 0) fpsInt = 0;
+			if (fpsInt > 60) fpsInt = 60;
+			snprintf(s_fpsBuf, sizeof(s_fpsBuf), "FPS: %d", fpsInt);
+			AsciiToUnicode(s_fpsBuf, s_fpsWbuf);
+		}
+		CFont::SetBackgroundOff();
+		CFont::SetBackGroundOnlyTextOff();
+		CFont::SetPropOn();
+		CFont::SetJustifyOff();
+		CFont::SetRightJustifyOff();
+		CFont::SetCentreOff();
+		CFont::SetSlant(0.0f);
+		CFont::SetAlphaFade(255.0f);
+		CFont::SetWrapx(SCREEN_WIDTH);
+		CFont::SetFontStyle(FONT_STANDARD);
+		CFont::SetScale(SCREEN_SCALE_X(0.48f), SCREEN_SCALE_Y(0.95f));
+		CFont::SetDropShadowPosition(1);
+		CFont::SetDropColor(CRGBA(0, 0, 0, 235));
+		CFont::SetColor(CRGBA(255, 255, 180, 255));
+		CFont::PrintString(SCREEN_SCALE_X(8.0f), SCREEN_SCALE_Y(8.0f), s_fpsWbuf);
+		CFont::SetDropShadowPosition(0);
+	}
+#endif
 }
 
 void CHud::DrawAfterFade()
@@ -1831,10 +1996,17 @@ void CHud::DrawAfterFade()
 				CFont::SetScale(SCREEN_SCALE_X(1.04f), SCREEN_SCALE_Y(1.6f));
 
 			CFont::SetPropOn();
+#ifdef PSP
+			CFont::SetRightJustifyWrap(SCREEN_SCALE_X(32.0f));
+			CFont::SetRightJustifyOn();
+			CFont::SetFontStyle(FONT_BANK);
+			CFont::SetScale(FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_AMERICAN ? SCREEN_SCALE_X(1.35f) : SCREEN_SCALE_X(1.25f), SCREEN_SCALE_Y(1.45f));
+#else
 			CFont::SetRightJustifyWrap(SCALE_AND_CENTER_X(0.0f));
 			CFont::SetRightJustifyOn();
 			CFont::SetFontStyle(FONT_BANK);
 			CFont::SetScale(FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_AMERICAN ? SCREEN_SCALE_X(1.7f) : SCREEN_SCALE_X(1.5f), SCREEN_SCALE_Y(1.8f));
+#endif
 
 			if (BigMessageX[1] >= SCREEN_SCALE_FROM_RIGHT(20.0f)) {
 				BigMessageInUse[1] += CTimer::GetTimeStep();
@@ -1858,10 +2030,17 @@ void CHud::DrawAfterFade()
 
 			CFont::SetColor(CRGBA(40, 40, 40, BigMessageAlpha[1])); // what was that for?
 
+#ifdef PSP
+			CFont::SetDropShadowPosition(1);
+			CFont::SetDropColor(CRGBA(0, 0, 0, BigMessageAlpha[1]));
+			CFont::SetColor(CRGBA(MISSIONTITLE_COLOR.r, MISSIONTITLE_COLOR.g, MISSIONTITLE_COLOR.b, BigMessageAlpha[1]));
+			CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(22.0f), SCREEN_SCALE_FROM_BOTTOM(110.0f), m_BigMessage[1]);
+#else
 			CFont::SetDropShadowPosition(2);
 			CFont::SetDropColor(CRGBA(0, 0, 0, BigMessageAlpha[1]));
 			CFont::SetColor(CRGBA(MISSIONTITLE_COLOR.r, MISSIONTITLE_COLOR.g, MISSIONTITLE_COLOR.b, BigMessageAlpha[1]));
 			CFont::PrintString(SCREEN_SCALE_FROM_RIGHT(20.0f), SCREEN_SCALE_FROM_BOTTOM(140.0f), m_BigMessage[1]);
+#endif
 		} else {
 			m_ZoneFadeTimer = 0;
 			BigMessageX[1] = SCREEN_SCALE_FROM_RIGHT(DEFAULT_SCREEN_WIDTH + 60.0f);

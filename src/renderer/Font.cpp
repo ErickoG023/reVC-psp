@@ -659,6 +659,10 @@ CFont::RenderFontBuffer()
 	bool bFlash = false;
 
 	Sprite[RenderState.style].SetRenderState();
+#ifdef PSP
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
+#endif
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 	RenderState = *(CFontRenderState*)&FontRenderStateBuf[0];
 	textPosX = RenderState.fTextPosX;
@@ -791,7 +795,24 @@ CFont::PrintString(float x, float y, uint32, wchar *start, wchar *end, float spw
 		Details.color = Details.dropColor;
 		Details.dropShadowPosition = 0;
 		Details.bIsShadow = true;
-		if (Details.slant != 0.0f) {
+		if (dropShadowPosition < 0.0f) {
+			// Negative sentinel: crisp 4-way cardinal pixel outline around every glyph
+			float ox = -dropShadowPosition;
+			static const float kOffsets[4][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, -1.0f }, { 0.0f, 1.0f } };
+			for (int oi = 0; oi < 4; oi++) {
+				float dx = kOffsets[oi][0] * ox;
+				float dy = kOffsets[oi][1] * ox;
+				if (Details.slant != 0.0f) {
+					Details.slantRefX += dx;
+					Details.slantRefY += dy;
+					PrintString(dx + x, dy + y, Details.anonymous_25, start, end, spwidth);
+					Details.slantRefX -= dx;
+					Details.slantRefY -= dy;
+				} else {
+					PrintString(dx + x, dy + y, Details.anonymous_25, start, end, spwidth);
+				}
+			}
+		} else if (Details.slant != 0.0f) {
 			Details.slantRefX += SCREEN_SCALE_X(dropShadowPosition);
 			Details.slantRefY += SCREEN_SCALE_Y(dropShadowPosition);
 			PrintString(SCREEN_SCALE_X(dropShadowPosition) + x, SCREEN_SCALE_Y(dropShadowPosition) + y, Details.anonymous_25, start, end, spwidth);

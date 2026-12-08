@@ -21,8 +21,8 @@ extern int32 bakeEnabled, bakeAllowed;
 extern uint32 bakeEpoch, bakeStats[8];
 uint32 bakeContextKey(int32 lit);
 unsigned int *bakeRecordStart(int32 lit);
-uint32 *bakeRecordEnd(unsigned int *start);
-bool32 bakeReplay(uint32 *b);
+uint32 *bakeRecordEnd(unsigned int *start, uint8 *touchesLights);
+bool32 bakeReplay(uint32 *b, uint8 touchesLights);
 // the PSP's save/load screens over the last frame (pspdevice.cpp)
 void utilityDialog(int32 (*step)(void));
 bool32 makeRasterTrueColour(Raster *raster);
@@ -62,6 +62,7 @@ struct PspRaster
 	uint8 hasAlpha;
 	uint8 ownsData;
 	uint8 vram;		// data lives in VRAM (camera texture)
+	uint8 cutoutAlpha;	// 1: opaque or strictly 1-bit alpha-test cutout (no partial alpha)
 #ifdef N3DS
 	void *c3dTex;		// C3D_Tex made from this raster (3ds/c3draster.cpp)
 	uint8 keepSource;	// don't free the PSP copy after converting
@@ -85,6 +86,8 @@ Raster *convertForeignRaster(Raster *ras, int32 maxSize);
 // palettize: quantize truecolour images to 8 bit (slow, meant for offline tools)
 Raster *rasterFromImageEx(Image *img, int32 maxSize, bool32 palettize, int32 numLevels);
 extern int32 maxTextureSize;	// default limit for runtime conversion
+extern bool32 mipGenEnabled;	// generate swizzled mipmaps for >= 64x64 world/vehicle/ped textures
+extern bool32 disableMipGen;	// temporarily disables mipgen for UI/splash/font/HUD TXDs
 
 // helpers shared with tools
 void swizzle(uint8 *out, const uint8 *in, uint32 widthBytes, uint32 height);
@@ -174,6 +177,9 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32     *bake[4];
 	uint32      bakeKey[4];
 	uint32      bakeEpoch[4];
+	uint8       bakeTouchesLights[4];
+	uint8       isCutoutSafe;	// 1: opaque/1-bit alpha-test cutout, cached at instance time
+	uint8       hasEnvMap;	// 1: at least one material uses MatFX::ENVMAP, cached at instance time
 	uint32      bakeNext;	// slot to replace next
 	uint32      bakeRecords;	// recorded this epoch (a model that never repeats itself stops)
 	uint32      bakeRecEpoch;
@@ -269,6 +275,7 @@ void setTexture(Texture *tex);
 void setRasterForDraw(Raster *raster);
 void flushRenderState(void);
 bool32 getAlphaBlend(void);
+void setVehicleSpecular(bool32 enable, float32 power, uint32 specMatColor);
 void setMaterialLighting(Atomic *atomic, uint32 geoflags, const RGBA &color,
 	const SurfaceProperties &surfprops, bool32 prelit, bool32 lit);
 int32 setupLights(Atomic *atomic);
@@ -280,6 +287,8 @@ extern float32 tessMaxEdge;
 extern float32 tessNearDist;
 extern uint32 tessStats[4];
 extern bool32 envMapEnabled;
+extern float32 fogEndOverride;	// if > 0 and < cam->farPlane, sets hardware sceGuFog far plane independently of frustum far clip
+extern bool32 skipColorClear;	// if true, clearCamera clears depth only (outdoor sky dome overwrites 100% of pixels)
 extern int32 worldDepthBias;	// depth units towards the camera, set by the game for roads
 extern int32 decalDepthBias;	// extra for alpha blended geometry
 void setLighting(int32 on);
@@ -294,15 +303,36 @@ void invalidateLightingCache(void);
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);
+void neonBloom(int32 alpha);
+struct PspDynPointLight {
+	float32 x, y, z, radius;
+	uint32 col;
+};
+void setDynamicPointLights(const PspDynPointLight *lights, int32 count);
+void setWaterWaveLayer(bool32 enable, float32 uOff, float32 vOff, float32 uScale, float32 vScale, float32 sinA, float32 cosA, uint8 glowAlpha);
 extern volatile uint32 geSyncStart;	// when the CPU started waiting for the GE (0: not waiting)
 void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before the HUD; 0 = off
 extern uint32 frameCounter;
 extern uint32 drawCalls;
 void geDeferFree(void *rwmem);	// free once the GE is done with the frames in flight
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
+bool32 isFrameOpen(void);	// true while active display list is open (sceGuStart..sceGuFinish)
+bool32 geFreeListNearFull(void);	// true when geFreeCount >= GEFREE_MAX - 256
 extern uint32 vertsDrawn;
 extern uint32 instanceBudgetUs, instanceUsedUs, instanceDeferred;	// first-draw conversion time per frame	// vertices sent to the GE this frame
 extern uint32 geWaitUs;	// time the CPU waited for the GE to finish the previous frame (accumulates)
+extern uint32 frameStartUs;	// frame start timestamp (sceKernelGetSystemTimeLow)
+extern float32 cpuFrameMs;	// EMA-smoothed total CPU frame time in ms (excludes GE sync & vblank)
+extern float32 cpuLogicMs;	// EMA-smoothed CGame::Process + DMAudio.Service CPU time (ms)
+extern float32 cpuVisMs;	// EMA-smoothed CRenderer::ConstructRenderList CPU time (ms)
+extern float32 cpuRenderMs;	// EMA-smoothed render pass + librw submission CPU time (ms)
+extern float32 gpuFrameMs;	// EMA-smoothed GE sync wait time in ms (strictly before vblank)
+extern uint32 lastFrameCpuUs;	// exact previous-frame net CPU work time (L+V+R, excludes GE sync & vblank)
+extern uint32 lastFrameRenderUs;	// exact previous-frame render CPU time in us (excludes GE sync & vblank)
+extern uint32 lastFrameGeWaitUs;	// exact previous-frame GE sync wait time in us
+void frameTimingBegin(uint32 tStart);
+void frameRecordLogicUs(uint32 us);
+void frameRecordVisUs(uint32 us);
 extern uint32 lastFrameVerts, lastFrameDraws;
 extern uint32 listPeakBytes;
 extern uint32 listDroppedDraws;
@@ -312,6 +342,9 @@ void overlayEnd(void);
 bool32 overlayReplay(void);
 void overlayDiscard(void);
 extern uint32 overlayBytes;
+bool32 isAtomicCutoutSafe(Atomic *atomic);
+void renderStaticLodAtomic(Atomic *atomic);
+void renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess);
 #ifdef N3DS
 // 3DS backend (3ds/c3d*.cpp)
 extern int32 c3dTexShift;	// textures drawn at 1/2^shift size

@@ -56,10 +56,15 @@ float
 CDraw::CalculateAspectRatio(void)
 {
 #ifdef ASPECT_RATIO_SCALE
+#ifdef PSP
+	// Native 16:9 PSP display: preserve exact screen aspect ratio during cutscenes too.
+	CDraw::ms_fAspectRatio = FindAspectRatio();
+#else
 	if (TheCamera.m_WideScreenOn)
 		CDraw::ms_fAspectRatio = (5.f / 3.f) * FindAspectRatio() / (16.f / 9.f); // It's used on theatrical showings according to Wiki
 	else
 		CDraw::ms_fAspectRatio = FindAspectRatio();
+#endif
 #else
 	if(FrontEndMenuManager.m_PrefsUseWideScreen) {
 		if (TheCamera.m_WideScreenOn)
@@ -87,8 +92,8 @@ CDraw::ConvertFOV(float hfov)
 	float ar1 = DEFAULT_ASPECT_RATIO;
 	float ar2 = GetAspectRatio();
 	hfov = DEGTORAD(hfov);
-	float vfov = Atan(tan(hfov/2) / ar1) *2;
-	hfov = Atan(tan(vfov/2) * ar2) *2;
+	float vfov = Atan(Tan(hfov * 0.5f) / ar1) * 2.0f;
+	hfov = Atan(Tan(vfov * 0.5f) * ar2) * 2.0f;
 	return RADTODEG(hfov);
 }
 #endif
@@ -97,10 +102,15 @@ void
 CDraw::SetFOV(float fov)
 {
 #ifdef ASPECT_RATIO_SCALE
+#ifdef PSP
+	// Apply Hor+ FOV scaling in both gameplay and full-screen 16:9 cutscenes.
+	ms_fScaledFOV = ConvertFOV(fov);
+#else
 	if (!CCutsceneMgr::IsRunning())
 		ms_fScaledFOV = ConvertFOV(fov);
 	else
 		ms_fScaledFOV = fov;
+#endif
 #endif
 	ms_fFOV = fov;
 }

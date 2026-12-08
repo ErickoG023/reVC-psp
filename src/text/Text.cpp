@@ -141,6 +141,16 @@ CText::Get(const char *key)
 			{ "PSP_NRM", "NORMAL" },
 			{ "PSP_ASV", "Autosave complete." },
 			{ "PSP_RES", "RESUME GAME" },
+			{ "PSP_DFG", "DYNAMIC FOG" },
+			{ "PSP_FGP", "FOG PRESET" },
+			{ "PSP_FGL", "LOW" },
+			{ "PSP_FGM", "MEDIUM" },
+			{ "PSP_FGH", "HIGH" },
+			{ "PSP_FGD", "DYNAMIC" },
+			{ "PSP_FPS", "FPS LIMIT" },
+			{ "PSP_F30", "30 FPS" },
+			{ "PSP_F20", "20 FPS" },
+			{ "PSP_FPC", "FPS COUNTER" },
 		};
 		static wchar buf[ARRAY_SIZE(extra)][32];
 		for(int i = 0; i < ARRAY_SIZE(extra); i++)

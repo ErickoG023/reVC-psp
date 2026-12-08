@@ -12,6 +12,9 @@
 #include "VisibilityPlugins.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include "Object.h"
+#include "PointLights.h"
+namespace rw { namespace psp { extern int32 bakeAllowed; bool32 isAtomicCutoutSafe(Atomic *atomic); void renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess); } }
 #endif
 #include "World.h"
 #include "custompipes.h"
@@ -244,12 +247,80 @@ CVisibilityPlugins::RenderBoatAlphaAtomics(void)
 	SetCullMode(rwCULLMODECULLBACK);
 }
 
+#ifdef PSP
+static uint32 s_pspFadeBaseAlphaRef;
+static uint32 s_pspFadeCurAlphaRef;
+static bool s_pspFadeAlphaTracked;
+#endif
+
 void
 CVisibilityPlugins::RenderFadingEntities(CLinkList<AlphaObjectInfo> &list)
 {
 	CLink<AlphaObjectInfo> *node;
 	CSimpleModelInfo *mi;
+#ifdef PSP
+	// Pass 1 (for main alpha entity list only): pull strictly 1-bit alpha-test
+	// cutout foliage/props (z-write enabled, non-fading, non-additive, non-glass,
+	// no partial/vertex alpha) into a texture-sorted pre-pass before translucent
+	// draws so consecutive bushes/leaves/fences share GE texture & CLUT state.
+	// All true translucent/fading/vehicle/ped/glass entities stay in strict
+	// back-to-front Z order in Pass 2.
+	uint32 cutoutMask[32];
+	bool hasCutouts = false;
+	if(&list == &m_alphaEntityList){
+		unsigned int pspCut0 = pspTimeUs();
+		memset(cutoutMask, 0, sizeof(cutoutMask));
+		CRenderer::PspResetCutoutBatch();
+		int32 idx = 0;
+		for(node = list.tail.prev; node != &list.head; node = node->prev, idx++){
+			if(idx >= 1024)
+				break;
+			CEntity *e = node->item.entity;
+			if(e->m_rwObject == nil || e->bDistanceFade || e->bUnderwater)
+				continue;
+			if(e->IsVehicle() || e->IsPed())
+				continue;
+			if(e->IsObject()){
+				CObject *obj = (CObject*)e;
+				if(obj->bRenderScorched || obj->bIsPickup || obj->bIsWeapon)
+					continue;
+			}
+			if(RwObjectGetType(e->m_rwObject) != rpATOMIC)
+				continue;
+			CBaseModelInfo *bmi = CModelInfo::GetModelInfo(e->GetModelIndex());
+			if(!bmi->IsBuilding())
+				continue;
+			mi = (CSimpleModelInfo*)bmi;
+			if(mi->m_alpha != 255 || mi->m_noZwrite || mi->m_additive ||
+			   mi->m_isCodeGlass || mi->m_isArtistGlass)
+				continue;
+			if(!rw::psp::isAtomicCutoutSafe((rw::Atomic*)e->m_rwObject))
+				continue;
+			if(CRenderer::PspAddCutoutEntity(e)){
+				cutoutMask[idx >> 5] |= (1u << (idx & 31));
+				hasCutouts = true;
+			}
+		}
+		if(hasCutouts)
+			CRenderer::PspFlushSortedCutouts();
+		pspPerfAccum.rCut += pspTimeUs() - pspCut0;
+	}
+	int32 pass2Idx = 0;
+	// Static world buildings/dummies stay on renderStaticWorldAtomic (hardware point lights target dynamic meshes only)
+	const bool pspNoPointLights = true;
+	s_pspFadeBaseAlphaRef = rw::GetRenderState(rw::ALPHATESTREF);
+	s_pspFadeCurAlphaRef = s_pspFadeBaseAlphaRef;
+	s_pspFadeAlphaTracked = true;
+	unsigned int pspFade0 = pspTimeUs();
+#endif
 	for(node = list.tail.prev; node != &list.head; node = node->prev){
+#ifdef PSP
+		if(hasCutouts && pass2Idx < 1024 && (cutoutMask[pass2Idx >> 5] & (1u << (pass2Idx & 31)))){
+			pass2Idx++;
+			continue;
+		}
+		pass2Idx++;
+#endif
 		CEntity *e = node->item.entity;
 		if(e->m_rwObject == nil)
 			continue;
@@ -271,11 +342,33 @@ CVisibilityPlugins::RenderFadingEntities(CLinkList<AlphaObjectInfo> &list)
 			e->bImBeingRendered = false;
 		}else{
 #ifdef PSP
-			extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
-			unsigned int t0 = pspTimeUs();
-			CRenderer::RenderOneNonRoad(e);
-			unsigned int dt = pspTimeUs() - t0;
-			if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+			if(s_pspFadeCurAlphaRef != s_pspFadeBaseAlphaRef){
+				rw::SetRenderState(rw::ALPHATESTREF, s_pspFadeBaseAlphaRef);
+				s_pspFadeCurAlphaRef = s_pspFadeBaseAlphaRef;
+			}
+			if(pspNoPointLights &&
+#ifndef FINAL
+			   !(e->IsBuilding() && gbDontRenderBuildings) &&
+			   !(e->IsDummy() && gbDontRenderObjects) &&
+#endif
+#ifndef MASTER
+			   !gbShowCollisionPolys &&
+#endif
+			   (e->IsBuilding() || e->IsDummy()) && !e->bRenderScorched &&
+			   RwObjectGetType(e->m_rwObject) == rpATOMIC){
+				e->bImBeingRendered = true;
+				rw::psp::renderStaticWorldAtomic((rw::Atomic*)e->m_rwObject, 0);
+				e->bImBeingRendered = false;
+			}else
+#endif
+#ifdef PSP_PROFILE_ENTITIES
+			{
+				extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
+				unsigned int t0 = pspTimeUs();
+				CRenderer::RenderOneNonRoad(e);
+				unsigned int dt = pspTimeUs() - t0;
+				if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+			}
 #else
 			CRenderer::RenderOneNonRoad(e);
 #endif
@@ -284,6 +377,15 @@ CVisibilityPlugins::RenderFadingEntities(CLinkList<AlphaObjectInfo> &list)
 		if(mi->GetModelType() == MITYPE_SIMPLE && mi->m_noZwrite)
 			RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
 	}
+#ifdef PSP
+	if(s_pspFadeCurAlphaRef != s_pspFadeBaseAlphaRef){
+		rw::SetRenderState(rw::ALPHATESTREF, s_pspFadeBaseAlphaRef);
+		s_pspFadeCurAlphaRef = s_pspFadeBaseAlphaRef;
+	}
+	s_pspFadeAlphaTracked = false;
+	if(&list == &m_alphaEntityList)
+		pspPerfAccum.rFade += pspTimeUs() - pspFade0;
+#endif
 }
 
 void
@@ -305,6 +407,13 @@ CVisibilityPlugins::RenderWheelAtomicCB(RpAtomic *atomic)
 	RpAtomic *lodatm;
 	float len;
 	CSimpleModelInfo *mi;
+
+#ifdef PSP
+	// Beyond 38 m, vehicles already render their single-mesh _vlo body;
+	// skip the 4-6 extra 3D wheel atomic draw calls to keep traffic cheap.
+	if(DistToCameraSq > SQR(38.0f))
+		return atomic;
+#endif
 
 	mi = GetAtomicModelInfo(atomic);
 	len = Sqrt(DistToCameraSq);
@@ -343,7 +452,15 @@ CVisibilityPlugins::RenderAlphaAtomic(RpAtomic *atomic, int alpha)
 	flags = RpGeometryGetFlags(geo);
 	RpGeometrySetFlags(geo, flags | rpGEOMETRYMODULATEMATERIALCOLOR);
 	RpGeometryForAllMaterials(geo, SetAlphaCB, (void*)alpha);
+#ifdef PSP
+	rw::int32 prevBake = rw::psp::bakeAllowed;
+	if(alpha < 255)
+		rw::psp::bakeAllowed = 0;
+#endif
 	RENDERCALLBACK(atomic);
+#ifdef PSP
+	rw::psp::bakeAllowed = prevBake;
+#endif
 	RpGeometryForAllMaterials(geo, SetAlphaCB, (void*)255);
 	RpGeometrySetFlags(geo, flags);
 	return atomic;
@@ -376,14 +493,79 @@ CVisibilityPlugins::RenderFadingAtomic(RpAtomic *atomic, float camdist)
 	CSimpleModelInfo *mi;
 
 	mi = GetAtomicModelInfo(atomic);
-	lodatm = mi->GetAtomicFromDistance(camdist - FADE_DISTANCE);
+#ifdef PSP
+	float fadeDist = PspGetFadeDistance(mi);
+	if(fadeDist <= 0.0f){
+		if(s_pspFadeAlphaTracked && s_pspFadeCurAlphaRef != s_pspFadeBaseAlphaRef){
+			rw::SetRenderState(rw::ALPHATESTREF, s_pspFadeBaseAlphaRef);
+			s_pspFadeCurAlphaRef = s_pspFadeBaseAlphaRef;
+		}
+		rw::psp::renderStaticWorldAtomic((rw::Atomic*)atomic, 0);
+		return atomic;
+	}
+	lodatm = mi->GetAtomicFromDistance(camdist - fadeDist);
+	if(lodatm == nil)
+		return atomic;
+#else
+	const float fadeDist = FADE_DISTANCE;
+	lodatm = mi->GetAtomicFromDistance(camdist - fadeDist);
+#endif
 	if(mi->m_additive)
 		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
 
-	fadefactor = (mi->GetLargestLodDistance() - (camdist - FADE_DISTANCE))/FADE_DISTANCE;
+	fadefactor = (mi->GetLargestLodDistance() - (camdist - fadeDist))/fadeDist;
 	if(fadefactor > 1.0f)
 		fadefactor = 1.0f;
+	if(fadefactor < 0.0f)
+		fadefactor = 0.0f;
 	alpha = mi->m_alpha * fadefactor;
+#ifdef PSP
+	if(alpha < 24){
+		if(mi->m_additive)
+			RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
+		return atomic;
+	}
+	if(alpha >= 210){
+		if(s_pspFadeAlphaTracked && s_pspFadeCurAlphaRef != s_pspFadeBaseAlphaRef){
+			rw::SetRenderState(rw::ALPHATESTREF, s_pspFadeBaseAlphaRef);
+			s_pspFadeCurAlphaRef = s_pspFadeBaseAlphaRef;
+		}
+		RpGeometry *geo = RpAtomicGetGeometry(lodatm);
+		if(geo != RpAtomicGetGeometry(atomic))
+			RpAtomicSetGeometry(atomic, geo, rpATOMICSAMEBOUNDINGSPHERE);
+		rw::psp::renderStaticWorldAtomic((rw::Atomic*)atomic, 0);
+	}else{
+		RpGeometry *geo = RpAtomicGetGeometry(lodatm);
+		uint32 flags = RpGeometryGetFlags(geo);
+		RpGeometrySetFlags(geo, flags | rpGEOMETRYMODULATEMATERIALCOLOR);
+		RpGeometryForAllMaterials(geo, SetAlphaCB, (void*)alpha);
+		if(geo != RpAtomicGetGeometry(atomic))
+			RpAtomicSetGeometry(atomic, geo, rpATOMICSAMEBOUNDINGSPHERE); // originally 5 (mistake?)
+		// Batch quantized GU_ALPHA_TEST reference across RenderFadingEntities() so
+		// consecutive fading palms share state without redundant GE writes.
+		uint32 baseAlphaRef = s_pspFadeAlphaTracked ? s_pspFadeBaseAlphaRef : rw::GetRenderState(rw::ALPHATESTREF);
+		uint32 curAlphaRef = s_pspFadeAlphaTracked ? s_pspFadeCurAlphaRef : baseAlphaRef;
+		if(baseAlphaRef > 8u){
+			uint32 scaledRef = ((baseAlphaRef * alpha) >> 8) & ~7u;
+			if(scaledRef < 8u)
+				scaledRef = 8u;
+			if(scaledRef != curAlphaRef){
+				rw::SetRenderState(rw::ALPHATESTREF, scaledRef);
+				if(s_pspFadeAlphaTracked)
+					s_pspFadeCurAlphaRef = scaledRef;
+				curAlphaRef = scaledRef;
+			}
+		}
+		rw::int32 prevBake = rw::psp::bakeAllowed;
+		rw::psp::bakeAllowed = 0;
+		rw::psp::renderStaticWorldAtomic((rw::Atomic*)atomic, 0);
+		rw::psp::bakeAllowed = prevBake;
+		if(!s_pspFadeAlphaTracked && curAlphaRef != baseAlphaRef)
+			rw::SetRenderState(rw::ALPHATESTREF, baseAlphaRef);
+		RpGeometryForAllMaterials(geo, SetAlphaCB, (void*)255);
+		RpGeometrySetFlags(geo, flags);
+	}
+#else
 	if(alpha == 255)
 		RENDERCALLBACK(atomic);
 	else{
@@ -397,6 +579,7 @@ CVisibilityPlugins::RenderFadingAtomic(RpAtomic *atomic, float camdist)
 		RpGeometryForAllMaterials(geo, SetAlphaCB, (void*)255);
 		RpGeometrySetFlags(geo, flags);
 	}
+#endif
 
 	if(mi->m_additive)
 		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);

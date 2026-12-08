@@ -413,6 +413,22 @@ CCollision::TestLineSphere(const CColLine &line, const CColSphere &sph)
 	return f >= 0.0f && f <= 1.0f;
 }
 
+#ifdef PSP
+static inline bool
+sphereTriAabbOverlaps(const CColSphere &s, const CVector &va, const CVector &vb, const CVector &vc)
+{
+	const float r = s.radius;
+	const CVector &p = s.center;
+	if(p.x + r < va.x && p.x + r < vb.x && p.x + r < vc.x) return false;
+	if(p.x - r > va.x && p.x - r > vb.x && p.x - r > vc.x) return false;
+	if(p.y + r < va.y && p.y + r < vb.y && p.y + r < vc.y) return false;
+	if(p.y - r > va.y && p.y - r > vb.y && p.y - r > vc.y) return false;
+	if(p.z + r < va.z && p.z + r < vb.z && p.z + r < vc.z) return false;
+	if(p.z - r > va.z && p.z - r > vb.z && p.z - r > vc.z) return false;
+	return true;
+}
+#endif
+
 bool
 CCollision::TestSphereTriangle(const CColSphere &sphere,
 	const CompressedVector *verts, const CColTriangle &tri, const CColTrianglePlane &plane)
@@ -443,14 +459,8 @@ CCollision::TestSphereTriangle(const CColSphere &sphere,
 #ifdef PSP
 	// big flat ground: lots of triangles in the sphere's plane but far
 	// away from it, reject them by their bounding box before the maths
-	{
-		const float r = sphere.radius;
-		const CVector &p = sphere.center;
-		if(p.x + r < va.x && p.x + r < vb.x && p.x + r < vc.x) return false;
-		if(p.x - r > va.x && p.x - r > vb.x && p.x - r > vc.x) return false;
-		if(p.y + r < va.y && p.y + r < vb.y && p.y + r < vc.y) return false;
-		if(p.y - r > va.y && p.y - r > vb.y && p.y - r > vc.y) return false;
-	}
+	if(!sphereTriAabbOverlaps(sphere, va, vb, vc))
+		return false;
 #endif
 
 	// calculate two orthogonal basis vectors for the triangle
@@ -506,6 +516,33 @@ CCollision::TestSphereTriangle(const CColSphere &sphere,
 	return dist < sphere.radius;
 #endif
 }
+
+#ifdef PSP
+// Rejects triangles whose plane does not separate l0/l1 or whose bounding box
+// misses the segment AABB before unpacking full projection coordinates.
+static inline bool
+lineTriOverlaps(const CColTrianglePlane &pl, const CColTriangle &t, const CompressedVector *verts,
+	const CVector &l0, const CVector &l1,
+	float lminx, float lmaxx, float lminy, float lmaxy, float lminz, float lmaxz, bool checkZ)
+{
+	float d0 = pl.normal.x*l0.x + pl.normal.y*l0.y + pl.normal.z*l0.z - pl.dist;
+	float d1 = pl.normal.x*l1.x + pl.normal.y*l1.y + pl.normal.z*l1.z - pl.dist;
+	if(d0*d1 > 0.0f)
+		return false;
+	const CVector a = verts[t.a].Get();
+	const CVector b = verts[t.b].Get();
+	const CVector c = verts[t.c].Get();
+	if(lminx > a.x && lminx > b.x && lminx > c.x) return false;
+	if(lmaxx < a.x && lmaxx < b.x && lmaxx < c.x) return false;
+	if(lminy > a.y && lminy > b.y && lminy > c.y) return false;
+	if(lmaxy < a.y && lmaxy < b.y && lmaxy < c.y) return false;
+	if(checkZ){
+		if(lminz > a.z && lminz > b.z && lminz > c.z) return false;
+		if(lmaxz < a.z && lmaxz < b.z && lmaxz < c.z) return false;
+	}
+	return true;
+}
+#endif
 
 bool
 CCollision::TestLineOfSight(const CColLine &line, const CMatrix &matrix, CColModel &model, bool ignoreSeeThrough, bool ignoreShootThrough)
@@ -580,6 +617,9 @@ CCollision::TestLineOfSight(const CColLine &line, const CMatrix &matrix, CColMod
 
 	return false;
 #else
+	if(model.numSpheres == 0 && model.numBoxes == 0 && model.numTriangles == 0)
+		return false;
+
 	static CMatrix matTransform;
 	int i;
 
@@ -605,12 +645,33 @@ CCollision::TestLineOfSight(const CColLine &line, const CMatrix &matrix, CColMod
 			return true;
 	}
 
-	CalculateTrianglePlanes(&model);
-	for(i = 0; i < model.numTriangles; i++){
-		if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
-		if(ignoreShootThrough && IsShootThrough(model.triangles[i].surface)) continue;
-		if(TestLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i]))
-			return true;
+	if(model.numTriangles > 0){
+		CalculateTrianglePlanes(&model);
+#ifdef PSP
+		const CColTrianglePlane *pl = model.trianglePlanes;
+		const CVector &l0 = newline.p0, &l1 = newline.p1;
+		const float lminx = Min(l0.x, l1.x), lmaxx = Max(l0.x, l1.x);
+		const float lminy = Min(l0.y, l1.y), lmaxy = Max(l0.y, l1.y);
+		const float lminz = Min(l0.z, l1.z), lmaxz = Max(l0.z, l1.z);
+		CColGridBoxIter iter;
+		iter.Init(model, lminx, lminy, lmaxx, lmaxy);
+		while((i = iter.Next()) >= 0){
+			const CColTriangle &t = model.triangles[i];
+			if(ignoreSeeThrough && IsSeeThrough(t.surface)) continue;
+			if(ignoreShootThrough && IsShootThrough(t.surface)) continue;
+			if(!lineTriOverlaps(pl[i], t, model.vertices, l0, l1, lminx, lmaxx, lminy, lmaxy, lminz, lmaxz, true))
+				continue;
+			if(TestLineTriangle(newline, model.vertices, t, pl[i]))
+				return true;
+		}
+#else
+		for(i = 0; i < model.numTriangles; i++){
+			if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
+			if(ignoreShootThrough && IsShootThrough(model.triangles[i].surface)) continue;
+			if(TestLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i]))
+				return true;
+		}
+#endif
 	}
 
 	return false;
@@ -1269,6 +1330,11 @@ CCollision::ProcessSphereTriangle(const CColSphere &sphere,
 	const CVector &vb = verts[tri.b].Get();
 	const CVector &vc = verts[tri.c].Get();
 
+#ifdef PSP
+	if(!sphereTriAabbOverlaps(sphere, va, vb, vc))
+		return false;
+#endif
+
 	// calculate two orthogonal basis vectors for the triangle
 	CVector normal;
 	plane.GetNormal(normal);
@@ -1436,6 +1502,9 @@ CCollision::ProcessLineOfSight(const CColLine &line,
 	}
 	return false;
 #else
+	if(model.numSpheres == 0 && model.numBoxes == 0 && model.numTriangles == 0)
+		return false;
+
 	static CMatrix matTransform;
 	int i;
 
@@ -1460,11 +1529,31 @@ CCollision::ProcessLineOfSight(const CColLine &line,
 		ProcessLineBox(newline, model.boxes[i], point, coldist);
 	}
 
-	CalculateTrianglePlanes(&model);
-	for(i = 0; i < model.numTriangles; i++){
-		if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
-		if(ignoreShootThrough && IsShootThrough(model.triangles[i].surface)) continue;
-		ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist);
+	if(model.numTriangles > 0){
+		CalculateTrianglePlanes(&model);
+#ifdef PSP
+		const CColTrianglePlane *pl = model.trianglePlanes;
+		const CVector &l0 = newline.p0, &l1 = newline.p1;
+		const float lminx = Min(l0.x, l1.x), lmaxx = Max(l0.x, l1.x);
+		const float lminy = Min(l0.y, l1.y), lmaxy = Max(l0.y, l1.y);
+		const float lminz = Min(l0.z, l1.z), lmaxz = Max(l0.z, l1.z);
+		CColGridBoxIter iter;
+		iter.Init(model, lminx, lminy, lmaxx, lmaxy);
+		while((i = iter.Next()) >= 0){
+			const CColTriangle &t = model.triangles[i];
+			if(ignoreSeeThrough && IsSeeThrough(t.surface)) continue;
+			if(ignoreShootThrough && IsShootThrough(t.surface)) continue;
+			if(!lineTriOverlaps(pl[i], t, model.vertices, l0, l1, lminx, lmaxx, lminy, lmaxy, lminz, lmaxz, true))
+				continue;
+			ProcessLineTriangle(newline, model.vertices, t, pl[i], point, coldist);
+		}
+#else
+		for(i = 0; i < model.numTriangles; i++){
+			if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
+			if(ignoreShootThrough && IsShootThrough(model.triangles[i].surface)) continue;
+			ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist);
+		}
+#endif
 	}
 
 	if(coldist < mindist){
@@ -1601,6 +1690,9 @@ CCollision::ProcessVerticalLine(const CColLine &line,
 	}
 	return false;
 #else
+	if(model.numSpheres == 0 && model.numBoxes == 0 && model.numTriangles == 0)
+		return false;
+
 	static CStoredCollPoly TempStoredPoly;
 	int i;
 
@@ -1623,62 +1715,32 @@ CCollision::ProcessVerticalLine(const CColLine &line,
 		ProcessLineBox(newline, model.boxes[i], point, coldist);
 	}
 
-	CalculateTrianglePlanes(&model);
 	TempStoredPoly.valid = false;
+	if(model.numTriangles > 0){
+		CalculateTrianglePlanes(&model);
 #ifdef PSP
-	// reject triangles whose plane the line doesn't cross before the call
-	const CColTrianglePlane *pl = model.trianglePlanes;
-	const CVector &l0 = newline.p0, &l1 = newline.p1;
-	const float lminx = Min(l0.x, l1.x), lmaxx = Max(l0.x, l1.x);
-	const float lminy = Min(l0.y, l1.y), lmaxy = Max(l0.y, l1.y);
-	// only the grid cells the line passes through (big models)
-	const CColGrid *g = model.GetGrid();
-	int cell = 0, k = 0, kEnd = 0;
-	for(;;){
-		if(g){
-			if(k >= kEnd){
-				for(; cell < g->numCells; cell++){
-					const float *b = g->cellBox[cell];
-					if(lmaxx < b[0] || lminx > b[2] || lmaxy < b[1] || lminy > b[3])
-						continue;
-					if(g->start[cell] < g->start[cell+1])
-						break;
-				}
-				if(cell >= g->numCells)
-					break;
-				k = g->start[cell];
-				kEnd = g->start[cell+1];
-				cell++;
-			}
-			i = g->tris[k++];
-		}else{
-			if(k >= model.numTriangles)
-				break;
-			i = k++;
-		}
-		float d0 = pl[i].normal.x*l0.x + pl[i].normal.y*l0.y + pl[i].normal.z*l0.z - pl[i].dist;
-		float d1 = pl[i].normal.x*l1.x + pl[i].normal.y*l1.y + pl[i].normal.z*l1.z - pl[i].dist;
-		if(d0*d1 > 0.0f) continue;
-		// and those the line passes beside (big flat ground models)
-		{
+		// reject triangles whose plane the line doesn't cross before the call
+		const CColTrianglePlane *pl = model.trianglePlanes;
+		const CVector &l0 = newline.p0, &l1 = newline.p1;
+		const float lminx = Min(l0.x, l1.x), lmaxx = Max(l0.x, l1.x);
+		const float lminy = Min(l0.y, l1.y), lmaxy = Max(l0.y, l1.y);
+		// only the grid cells the line passes through (big models)
+		CColGridBoxIter iter;
+		iter.Init(model, lminx, lminy, lmaxx, lmaxy);
+		while((i = iter.Next()) >= 0){
 			const CColTriangle &t = model.triangles[i];
-			const CVector &a = model.vertices[t.a].Get();
-			const CVector &b = model.vertices[t.b].Get();
-			const CVector &c = model.vertices[t.c].Get();
-			if(lminx > a.x && lminx > b.x && lminx > c.x) continue;
-			if(lmaxx < a.x && lmaxx < b.x && lmaxx < c.x) continue;
-			if(lminy > a.y && lminy > b.y && lminy > c.y) continue;
-			if(lmaxy < a.y && lmaxy < b.y && lmaxy < c.y) continue;
+			if(ignoreSeeThrough && IsSeeThroughVertical(t.surface)) continue;
+			if(!lineTriOverlaps(pl[i], t, model.vertices, l0, l1, lminx, lmaxx, lminy, lmaxy, 0.0f, 0.0f, false))
+				continue;
+			ProcessLineTriangle(newline, model.vertices, t, pl[i], point, coldist, &TempStoredPoly);
 		}
-		if(ignoreSeeThrough && IsSeeThroughVertical(model.triangles[i].surface)) continue;
-		ProcessLineTriangle(newline, model.vertices, model.triangles[i], pl[i], point, coldist, &TempStoredPoly);
-	}
 #else
-	for(i = 0; i < model.numTriangles; i++){
-		if(ignoreSeeThrough && IsSeeThroughVertical(model.triangles[i].surface)) continue;
-		ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist, &TempStoredPoly);
-	}
+		for(i = 0; i < model.numTriangles; i++){
+			if(ignoreSeeThrough && IsSeeThroughVertical(model.triangles[i].surface)) continue;
+			ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist, &TempStoredPoly);
+		}
 #endif
+	}
 
 	if(coldist < mindist){
 		point.point = matrix * point.point;
@@ -2072,9 +2134,15 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 	for(i = 0; i < modelA.numSpheres; i++)
 		if(TestSphereBox(aSpheresA[i], modelB.boundingBox))
 			aSphereIndicesA[numSpheresA++] = i;
+#ifdef PSP
+	for(i = 0; i < modelA.numLines; i++)
+		if(TestLineBox(aLinesA[i], modelB.boundingBox))
+			aLineIndicesA[numLinesA++] = i;
+#else
 	// no actual check???
 	for(i = 0; i < modelA.numLines; i++)
 		aLineIndicesA[numLinesA++] = i;
+#endif
 	// No collision
 	if(numSpheresA == 0 && numLinesA == 0)
 		return 0;
@@ -2188,6 +2256,25 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 				modelB.boxes[aBoxIndicesB[j]],
 				linepoints[aLineIndicesA[i]],
 				linedists[aLineIndicesA[i]]);
+#ifdef PSP
+		const CColLine &ln = aLinesA[aLineIndicesA[i]];
+		const float lminx = Min(ln.p0.x, ln.p1.x), lmaxx = Max(ln.p0.x, ln.p1.x);
+		const float lminy = Min(ln.p0.y, ln.p1.y), lmaxy = Max(ln.p0.y, ln.p1.y);
+		const float lminz = Min(ln.p0.z, ln.p1.z), lmaxz = Max(ln.p0.z, ln.p1.z);
+		for(j = 0; j < numTrianglesB; j++){
+			const int triIdx = aTriangleIndicesB[j];
+			if(!lineTriOverlaps(modelB.trianglePlanes[triIdx], modelB.triangles[triIdx], modelB.vertices,
+			                    ln.p0, ln.p1, lminx, lmaxx, lminy, lmaxy, lminz, lmaxz, true))
+				continue;
+			aCollided[i] |= ProcessLineTriangle(
+				ln,
+				modelB.vertices,
+				modelB.triangles[triIdx],
+				modelB.trianglePlanes[triIdx],
+				linepoints[aLineIndicesA[i]],
+				linedists[aLineIndicesA[i]]);
+		}
+#else
 		for(j = 0; j < numTrianglesB; j++)
 			aCollided[i] |= ProcessLineTriangle(
 				aLinesA[aLineIndicesA[i]],
@@ -2196,6 +2283,7 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 				modelB.trianglePlanes[aTriangleIndicesB[j]],
 				linepoints[aLineIndicesA[i]],
 				linedists[aLineIndicesA[i]]);
+#endif
 	}
 	for(i = 0; i < numLinesA; i++)
 		if(aCollided[i]){

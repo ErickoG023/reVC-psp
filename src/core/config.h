@@ -82,7 +82,11 @@ enum Config {
 	NUMBOATALPHALIST = 20,
 	NUMALPHAENTITYLIST = 200,
 	NUMALPHAUNTERWATERENTITYLIST = 30,
+#ifdef PSP
+	NUMCOLCACHELINKS = 256,
+#else
 	NUMCOLCACHELINKS = 50,
+#endif
 	NUMREFERENCES = 800,
 
 	// Zones
@@ -399,8 +403,12 @@ enum Config {
 #	if defined(XINPUT) || defined(GTA_HANDHELD)
 #		define GAMEPAD_MENU		// Add gamepad menu
 #	endif
+#ifdef PSP
+#	define CIRCLE_BACK_BUTTON		// PSP/PS2 convention: Cross=confirm, Circle=back
+#else
 #	define TRIANGLE_BACK_BUTTON
 //#	define CIRCLE_BACK_BUTTON
+#endif
 #define LEGACY_MENU_OPTIONS			// i.e. frame sync(vsync)
 #define MUCH_SHORTER_OUTRO_SCREEN
 // #define XBOX_MESSAGE_SCREEN			// Blue background, no "saved successfully press OK" screen etc.

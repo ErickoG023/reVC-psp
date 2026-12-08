@@ -159,8 +159,13 @@ struct sRadarTraceSave
 #pragma pack(pop)
 
 // Values for screen space
+#if defined(PSP) && !defined(N3DS)
+#define RADAR_LEFT (30.0f)
+#define RADAR_BOTTOM (28.0f)
+#else
 #define RADAR_LEFT (40.0f)
 #define RADAR_BOTTOM (40.0f)
+#endif
 
 #ifdef FIX_RADAR
 /*
@@ -169,9 +174,9 @@ struct sRadarTraceSave
 		#define RADAR_HEIGHT (82.0f)
 */
 #if defined(PSP) && !defined(N3DS)
-// a little bigger on the PSP's small screen
-#define RADAR_WIDTH ((CDraw::ms_bFixRadar)  ? (92.0f) : (105.0f))
-#define RADAR_HEIGHT ((CDraw::ms_bFixRadar) ? (92.0f) : (85.0f))
+// ~18% larger radar on PSP's 4.3" 480x272 screen inside bottom-left safe margin
+#define RADAR_WIDTH ((CDraw::ms_bFixRadar)  ? (108.0f) : (122.0f))
+#define RADAR_HEIGHT ((CDraw::ms_bFixRadar) ? (108.0f) : (100.0f))
 #else
 #define RADAR_WIDTH ((CDraw::ms_bFixRadar)  ? (82.0f) : (94.0f))	
 #define RADAR_HEIGHT ((CDraw::ms_bFixRadar) ? (82.0f) : (76.0f))
