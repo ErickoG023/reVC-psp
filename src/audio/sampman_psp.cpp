@@ -92,6 +92,99 @@ static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
 static uint32 cacheClock;
 
+// Contiguous pre-allocated SFX arena so audio_decode never calls global malloc/free
+// mid-session and never leaves heap fenceposts across CStreaming's free holes.
+struct SfxBlockHdr
+{
+	uint32 size;
+	uint32 isFree;
+	uint32 prevSize;
+	uint32 pad;
+};
+static uint8 *sfxArena;
+static uint32 sfxArenaSize;
+
+static bool
+sfxArenaInit(uint32 bytes)
+{
+	bytes &= ~15u;
+	if(bytes < 64)
+		return false;
+	sfxArena = (uint8*)memalign(64, bytes);
+	if(sfxArena == nil)
+		return false;
+	sfxArenaSize = bytes;
+	SfxBlockHdr *h = (SfxBlockHdr*)sfxArena;
+	h->size = sfxArenaSize;
+	h->isFree = 1;
+	h->prevSize = 0;
+	h->pad = 0;
+	return true;
+}
+
+static void*
+sfxArenaAlloc(uint32 req)
+{
+	if(sfxArena == nil || req == 0)
+		return nil;
+	uint32 need = ((req + 15u) & ~15u) + (uint32)sizeof(SfxBlockHdr);
+	if(need > sfxArenaSize)
+		return nil;
+	uint32 off = 0;
+	while(off + (uint32)sizeof(SfxBlockHdr) <= sfxArenaSize){
+		SfxBlockHdr *h = (SfxBlockHdr*)(sfxArena + off);
+		if(h->size < (uint32)sizeof(SfxBlockHdr))
+			break;
+		if(h->isFree && h->size >= need){
+			if(h->size >= need + (uint32)sizeof(SfxBlockHdr) + 32u){
+				uint32 rem = h->size - need;
+				SfxBlockHdr *nxt = (SfxBlockHdr*)(sfxArena + off + need);
+				nxt->size = rem;
+				nxt->isFree = 1;
+				nxt->prevSize = need;
+				nxt->pad = 0;
+				if(off + need + rem < sfxArenaSize)
+					((SfxBlockHdr*)(sfxArena + off + need + rem))->prevSize = rem;
+				h->size = need;
+			}
+			h->isFree = 0;
+			return (void*)(h + 1);
+		}
+		off += h->size;
+	}
+	return nil;
+}
+
+static void
+sfxArenaFree(void *ptr)
+{
+	if(ptr == nil || sfxArena == nil)
+		return;
+	uintptr diff = (uintptr)((uint8*)ptr - sfxArena);
+	if(diff < sizeof(SfxBlockHdr) || diff >= sfxArenaSize)
+		return;
+	uint32 off = (uint32)diff - (uint32)sizeof(SfxBlockHdr);
+	SfxBlockHdr *h = (SfxBlockHdr*)(sfxArena + off);
+	h->isFree = 1;
+	if(off + h->size < sfxArenaSize){
+		SfxBlockHdr *nxt = (SfxBlockHdr*)(sfxArena + off + h->size);
+		if(nxt->isFree){
+			h->size += nxt->size;
+			if(off + h->size < sfxArenaSize)
+				((SfxBlockHdr*)(sfxArena + off + h->size))->prevSize = h->size;
+		}
+	}
+	if(h->prevSize > 0 && h->prevSize <= off){
+		uint32 prevOff = off - h->prevSize;
+		SfxBlockHdr *prev = (SfxBlockHdr*)(sfxArena + prevOff);
+		if(prev->isFree){
+			prev->size += h->size;
+			if(prevOff + prev->size < sfxArenaSize)
+				((SfxBlockHdr*)(sfxArena + prevOff + prev->size))->prevSize = prev->size;
+		}
+	}
+}
+
 static uint8 *pedSlotData;		// MAX_PEDSFX * PED_BLOCKSIZE
 static int32 nPedSlotSfx[MAX_PEDSFX];
 static uint8 nCurrentPedSlot;
@@ -369,7 +462,8 @@ static bool
 syncFrame(MixStream *s, Mp3Header *hdr)
 {
 	for(int tries = 0; tries < 64; tries++){
-		refill(s);
+		if(tries > 0 || s->inLen - s->inOff < 4096u)
+			refill(s);
 		while(s->inOff + 4 <= s->inLen){
 			uint8 *p = s->inBuf + s->inOff;
 			Mp3Header h;
@@ -822,6 +916,7 @@ decodeStream(MixStream *s)
 
 static SceUID decodeThread = -1, mixThread = -1;
 static volatile bool audioRunning;
+static volatile uint32 sfxHits, sfxMisses, sfxEvicts;
 
 static void serviceIoQueue(void);
 static void loadSampleIo(tSample *samples, uint32 nSfx);
@@ -1084,12 +1179,13 @@ cSampleManager::Initialise(void)
 	sampleCache = (CachedSample*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(CachedSample));
 	cacheBudget = pspTune.sfxCacheKB * 1024;
 	cacheUsed = 0;
+	bool arenaOk = sfxArenaInit(cacheBudget);
 	pedSlotData = (uint8*)memalign(64, PED_BLOCKSIZE * MAX_PEDSFX);
 	gPlayerTalkDataSize = 0;
 	for(uint32 i = PLAYER_COMMENTS_START; i <= PLAYER_COMMENTS_END; i++)
 		gPlayerTalkDataSize = Max(gPlayerTalkDataSize, m_aSamples[i].nSize);
 	gPlayerTalkData = (uint8*)memalign(64, gPlayerTalkDataSize + 64);
-	if(sampleCache == nil || pedSlotData == nil || gPlayerTalkData == nil){
+	if(sampleCache == nil || !arenaOk || pedSlotData == nil || gPlayerTalkData == nil){
 		pspLog("audio: out of memory\n");
 		return FALSE;
 	}
@@ -1169,7 +1265,7 @@ cSampleManager::Initialise(void)
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
 	audioRunning = true;
 	mixThread = sceKernelCreateThread("audio_mix", mixerMain, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
-	decodeThread = sceKernelCreateThread("audio_decode", decoderMain, 0x16, 0x4000, PSP_THREAD_ATTR_USER, NULL);
+	decodeThread = sceKernelCreateThread("audio_decode", decoderMain, 0x16, 0x6000, PSP_THREAD_ATTR_USER, NULL);
 	if(mixThread >= 0) sceKernelStartThread(mixThread, 0, NULL);
 	if(decodeThread >= 0) sceKernelStartThread(decodeThread, 0, NULL);
 
@@ -1195,6 +1291,11 @@ cSampleManager::Terminate(void)
 		if(streams[i].codecReady)
 			sceAudiocodecReleaseEDRAM(streams[i].codec);
 	if(sfxFile >= 0) sceIoClose(sfxFile);
+	if(sfxArena){
+		free(sfxArena);
+		sfxArena = nil;
+		sfxArenaSize = 0;
+	}
 	_bSampmanInitialised = FALSE;
 }
 
@@ -1383,14 +1484,18 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 	CachedSample *cs = &sampleCache[nSfx];
 	cs->lastUse = ++cacheClock;
 	cs->lastUseMs = CTimer::GetTimeInMillisecondsPauseMode();
-	if(cs->data)
+	if(cs->data){
+		sfxHits++;
 		return cs->data;
+	}
 	uint32 size = samples[nSfx].nSize;
-	if(size == 0 || size > cacheBudget)
+	if(size == 0 || size + (uint32)sizeof(SfxBlockHdr) > sfxArenaSize)
 		return nil;
 	if(!cs->loading){
 		cs->loading = 1;
-		if(!ioPut(IOQ_SFX, nSfx, 0))
+		if(ioPut(IOQ_SFX, nSfx, 0))
+			sfxMisses++;
+		else
 			cs->loading = 0;
 	}
 	return nil;
@@ -1403,9 +1508,10 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 	CachedSample *cs = &sampleCache[nSfx];
 	uint32 size = samples[nSfx].nSize;
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
-	// make room: drop the least recently used samples nothing plays and
-	// the game hasn't asked for in the last 2 seconds
-	while(cacheUsed + size > cacheBudget){
+	// Allocate from the contiguous sfxArena; evict LRU unused samples until a
+	// coalesced block fits, without ever calling global malloc/free mid-session.
+	int16 *data = (int16*)sfxArenaAlloc(size);
+	while(data == nil){
 		int32 oldest = -1;
 		uint32 oldestUse = 0xFFFFFFFF;
 		for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
@@ -1457,16 +1563,13 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 		int16 *old = sampleCache[oldest].data;
 		sampleCache[oldest].data = nil;
 		unlockMix();
-		free(old);
+		sfxArenaFree(old);
 		cacheUsed -= samples[oldest].nSize;
-	}
-	int16 *data = (int16*)malloc(size);
-	if(data == nil){
-		cs->loading = 0;
-		return;
+		sfxEvicts++;
+		data = (int16*)sfxArenaAlloc(size);
 	}
 	if(!readSfx(samples[nSfx].nOffset, data, size)){
-		free(data);
+		sfxArenaFree(data);
 		cs->loading = 0;
 		return;
 	}
@@ -1756,7 +1859,9 @@ static void
 backgroundLengths(void)
 {
 	static uint32 next, lastMs;
-	if(next >= TOTAL_STREAMED_SOUNDS || !_bSampmanInitialised)
+	// GetStreamedFileLength(uint8) can only ever read indices 0..255;
+	// scanning 256..1223 (968 .WAV files) is dead Memory Stick I/O.
+	if(next >= 256 || !_bSampmanInitialised)
 		return;
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
 	if(now - lastMs < 150)
@@ -1879,6 +1984,25 @@ cSampleManager::InitialiseSampleBanks(void)
 		return FALSE;
 	sfxFileSize = sceIoLseek32(sfxFile, 0, PSP_SEEK_END);
 	return TRUE;
+}
+
+void
+pspGetAudioStats(PspAudioStats *out, bool reset)
+{
+	if(out == nil)
+		return;
+	out->decodeTid = (int)decodeThread;
+	out->mixTid = (int)mixThread;
+	out->sfxUsed = (unsigned int)cacheUsed;
+	out->sfxTotal = (unsigned int)sfxArenaSize;
+	out->sfxHits = (unsigned int)sfxHits;
+	out->sfxMisses = (unsigned int)sfxMisses;
+	out->sfxEvicts = (unsigned int)sfxEvicts;
+	if(reset){
+		sfxHits = 0;
+		sfxMisses = 0;
+		sfxEvicts = 0;
+	}
 }
 
 void

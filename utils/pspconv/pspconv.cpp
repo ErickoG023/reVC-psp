@@ -35,6 +35,13 @@ static std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 
 static int gNumConverted, gNumFailed;
 static int gNumClutterStripped, gNumFoliageHalved;
 
+#ifdef PSPCONV_EMBEDDED
+typedef void (*PspConvProgressFn)(int percent, const char *status, void *user);
+static PspConvProgressFn gProgressCb = nil;
+static void *gProgressUser = nil;
+static bool gRwInitialised = false;
+#endif
+
 static std::string
 lower(std::string s)
 {
@@ -389,6 +396,14 @@ convertImg(const std::string &srcDir, const std::string &dstDir)
 		outBytes += padded.size();
 		if((i % 500) == 0)
 			printf("  %d/%d %s\n", i, n, name.c_str());
+#ifdef PSPCONV_EMBEDDED
+		if(gProgressCb && ((i % 64) == 0 || i == n - 1)){
+			int pct = 30 + (int)((64LL * (i + 1)) / (n > 0 ? n : 1));
+			char msg[160];
+			snprintf(msg, sizeof(msg), "Converting gta3.img (%d/%d): %s", i + 1, n, name.c_str());
+			gProgressCb(pct, msg, gProgressUser);
+		}
+#endif
 	}
 	fclose(out);
 	fclose(img);
@@ -416,6 +431,81 @@ convertLooseTxd(const std::string &srcDir, const std::string &dstDir, const char
 		fprintf(stderr, "couldn't convert %s\n", rel);
 }
 
+#ifdef PSPCONV_EMBEDDED
+int
+pspconvRun(const char *srcDir, const char *dstDir, PspConvProgressFn progressCb, void *user, std::string &summaryOut)
+{
+	gWorldMax = 128;
+	gLite = false;
+	gLow = false;
+	gKeepColours.clear();
+	gNumConverted = 0;
+	gNumFailed = 0;
+	gNumClutterStripped = 0;
+	gNumFoliageHalved = 0;
+	gProgressCb = progressCb;
+	gProgressUser = user;
+
+	if(!gRwInitialised){
+		Engine::init();
+		registerMeshPlugin();
+		registerNativeDataPlugin();
+		registerAnisotropyPlugin();
+		Engine::open(nil);
+		Engine::start();
+		d3d::isP8supported = 1;	// keep palettes as palettes
+		gRwInitialised = true;
+	}
+
+	std::string src(srcDir), dst(dstDir);
+	mkdir_p(dst.c_str());
+	mkdir_p((dst + "/models").c_str());
+	mkdir_p((dst + "/models/generic").c_str());
+	mkdir_p((dst + "/txd").c_str());
+
+	static const char *loose[] = {
+		"models/fonts.txd", "models/fonts_r.txd", "models/fonts_p.txd", "models/fonts_j.txd",
+		"models/fronten1.txd", "models/fronten2.txd",
+		"models/frontend_ds2.txd", "models/frontend_ds3.txd", "models/frontend_ds4.txd",
+		"models/frontend_nsw.txd", "models/frontend_x360.txd", "models/frontend_xone.txd",
+		"models/generic.txd", "models/hud.txd", "models/INTRO.TXD", "models/MISC.TXD",
+		"models/particle.txd", "models/ps3btns.txd", "models/x360btns.txd", "models/nswbtns.txd",
+		"models/generic/wheels.TXD",
+		"txd/intro1.txd", "txd/intro2.txd", "txd/INTRO3.TXD", "txd/intro4.txd",
+		"txd/LOADSC0.TXD", "txd/LOADSC1.TXD", "txd/LOADSC2.TXD", "txd/LOADSC3.TXD",
+		"txd/LOADSC4.TXD", "txd/LOADSC5.TXD", "txd/LOADSC6.TXD", "txd/LOADSC7.TXD",
+		"txd/LOADSC8.TXD", "txd/LOADSC9.TXD", "txd/LOADSC10.TXD", "txd/LOADSC11.TXD",
+		"txd/LOADSC12.TXD", "txd/LOADSC13.TXD", "txd/NEWS.TXD", "txd/outro.txd",
+		"txd/SPLASH1.TXD", "txd/SPLASH2.TXD", "txd/SPLASH3.TXD",
+		nil
+	};
+	int looseTotal = 0;
+	while(loose[looseTotal]) looseTotal++;
+	for(int i = 0; i < looseTotal; i++){
+		if(gProgressCb){
+			int pct = 20 + (10 * (i + 1)) / (looseTotal > 0 ? looseTotal : 1);
+			char msg[160];
+			snprintf(msg, sizeof(msg), "Converting loose TXDs (%d/%d): %s", i + 1, looseTotal, loose[i]);
+			gProgressCb(pct, msg, gProgressUser);
+		}
+		convertLooseTxd(src, dst, loose[i]);
+	}
+
+	if(!convertImg(src, dst)){
+		summaryOut = "Failed to read or convert models/gta3.img + models/gta3.dir.";
+		gProgressCb = nil;
+		return 1;
+	}
+
+	char doneBuf[256];
+	snprintf(doneBuf, sizeof(doneBuf),
+		"Converted %d textures (%d ground clutter stripped, %d foliage halved, %d failed).",
+		gNumConverted, gNumClutterStripped, gNumFoliageHalved, gNumFailed);
+	summaryOut = doneBuf;
+	gProgressCb = nil;
+	return 0;
+}
+#else
 int
 main(int argc, char *argv[])
 {
@@ -491,3 +581,4 @@ main(int argc, char *argv[])
 		gNumConverted, gNumClutterStripped, gNumFoliageHalved, gNumFailed);
 	return 0;
 }
+#endif

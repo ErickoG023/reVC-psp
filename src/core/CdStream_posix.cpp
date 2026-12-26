@@ -327,6 +327,9 @@ CdStreamShutdown(void)
     // Destroying semaphores and free(gpReadInfo) will be done at threads
 #ifndef ONE_THREAD_PER_CHANNEL
 	gCdStreamThreadStatus = 2;
+#ifdef PSP
+	__sync_synchronize();
+#endif
 #ifndef ANDROID
 	sem_post(gCdStreamSema);
 #elif ANDROID
@@ -527,6 +530,10 @@ void *CdStreamThread(void *param)
 	// It spends nearly all its time blocked on the semaphore or the memory stick.
 	sceKernelChangeThreadPriority(0, 0x18);
 	pspFpuSetEnable(0);
+	// pthread-embedded defaults to PTHREAD_CANCEL_ENABLE, which makes sem_wait()
+	// busy-poll at 10 kHz in pte_osSemaphoreCancellablePend (~15% CPU idle).
+	// Disable cancellation so sem_wait() blocks in sceKernelWaitSema(timeout=NULL).
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
 #endif
 
 #ifndef ONE_THREAD_PER_CHANNEL

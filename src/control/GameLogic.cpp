@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "GameLogic.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "Clock.h"
 #include "Stats.h"
 #include "Pickups.h"
@@ -147,6 +150,9 @@ CGameLogic::Update()
 				pPlayerInfo.m_bGetOutOfHospitalFree = false;
 			} else {
 				pPlayerInfo.m_nMoney = Max(0, pPlayerInfo.m_nMoney - 100);
+#ifdef PSP
+				if (!pspQoL.keepWeapons)
+#endif
 				pPlayerInfo.m_pPed->ClearWeapons();
 			}
 
@@ -255,6 +261,9 @@ CGameLogic::Update()
 				pPlayerInfo.m_bGetOutOfJailFree = false;
 			} else {
 				pPlayerInfo.m_nMoney = Max(0, pPlayerInfo.m_nMoney - takeMoney);
+#ifdef PSP
+				if (!pspQoL.keepWeapons)
+#endif
 				pPlayerInfo.m_pPed->ClearWeapons();
 			}
 
@@ -283,6 +292,9 @@ CGameLogic::Update()
 			PassTime(720);
 			RestorePlayerStuffDuringResurrection(pPlayerInfo.m_pPed, vecRestartPos, fRestartFloat);
 			AfterDeathArrestSetUpShortCutTaxi();
+#ifdef PSP
+			if (!pspQoL.keepWeapons)
+#endif
 			pPlayerInfo.m_pPed->ClearWeapons();
 			SortOutStreamingAndMemory(pPlayerInfo.GetPos());
 			TheCamera.m_fCamShakeForce = 0.0f;

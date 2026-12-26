@@ -3656,6 +3656,13 @@ void
 CMenuManager::PspSystemSaveScreen(void)
 {
 	if (m_nCurrScreen == MENUPAGE_CHOOSE_SAVE_SLOT) {
+		extern bool pspMissionSelectorUsed;
+		if (pspMissionSelectorUsed) {
+			extern void pspCheatMessage(const char *msg);
+			pspCheatMessage("SAVE LOCKED (Test Mode - reload save)");
+			RequestFrontEndShutDown();
+			return;
+		}
 		// the game is saved into a spare slot file (9) first, the PSP's
 		// screen then lets the player pick where it goes
 		const int tmpSlot = SLOT_COUNT;

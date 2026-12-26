@@ -1389,6 +1389,70 @@ CAnimManager::LoadAnimFile(RwStream *stream, bool compress, char (*uncompressedA
 			if(strstr(seq->name, "L Toe"))
 				debug("anim %s has toe keyframes\n", hier->name); // BUG: seq->name
 
+#ifdef PSP
+			// Batch keyframe reads in 4 KB static chunks (zero heap alloc, exact byte count,
+			// zero over-read) to eliminate tens of thousands of 20-44 B RwStreamRead calls on CUTS.IMG.
+			static uint8 __attribute__((aligned(16))) s_ifpKfBuf[4096];
+			const int kfBytes = hasScale ? 0x2C : (hasTranslation ? 0x20 : 0x14);
+			const int maxChunkFrames = (int)(sizeof(s_ifpKfBuf) / kfBytes);
+			for(l = 0; l < numFrames; ){
+				int chunk = numFrames - l;
+				if(chunk > maxChunkFrames)
+					chunk = maxChunkFrames;
+				RwStreamRead(stream, s_ifpKfBuf, (uint32)(chunk * kfBytes));
+				for(int ci = 0; ci < chunk; ci++, l++){
+					float *kfF = (float*)(s_ifpKfBuf + ci * kfBytes);
+					if(hasScale){
+						CQuaternion rot(kfF[0], kfF[1], kfF[2], kfF[3]);
+						rot.Invert();
+						CVector trans(kfF[4], kfF[5], kfF[6]);
+
+						if(compressHier){
+							KeyFrameTransCompressed *kf = (KeyFrameTransCompressed*)seq->GetKeyFrameCompressed(l);
+							kf->SetRotation(rot);
+							kf->SetTranslation(trans);
+							// scaling ignored
+							kf->SetTime(kfF[10]);	// absolute time here
+						}else{
+							KeyFrameTrans *kf = (KeyFrameTrans*)seq->GetKeyFrame(l);
+							kf->rotation = rot;
+							kf->translation = trans;
+							// scaling ignored
+							kf->deltaTime = kfF[10];	// absolute time here
+						}
+					}else if(hasTranslation){
+						CQuaternion rot(kfF[0], kfF[1], kfF[2], kfF[3]);
+						rot.Invert();
+						CVector trans(kfF[4], kfF[5], kfF[6]);
+
+						if(compressHier){
+							KeyFrameTransCompressed *kf = (KeyFrameTransCompressed*)seq->GetKeyFrameCompressed(l);
+							kf->SetRotation(rot);
+							kf->SetTranslation(trans);
+							kf->SetTime(kfF[7]);	// absolute time here
+						}else{
+							KeyFrameTrans *kf = (KeyFrameTrans*)seq->GetKeyFrame(l);
+							kf->rotation = rot;
+							kf->translation = trans;
+							kf->deltaTime = kfF[7];	// absolute time here
+						}
+					}else{
+						CQuaternion rot(kfF[0], kfF[1], kfF[2], kfF[3]);
+						rot.Invert();
+
+						if(compressHier){
+							KeyFrameCompressed *kf = (KeyFrameCompressed*)seq->GetKeyFrameCompressed(l);
+							kf->SetRotation(rot);
+							kf->SetTime(kfF[4]);	// absolute time here
+						}else{
+							KeyFrame *kf = (KeyFrame*)seq->GetKeyFrame(l);
+							kf->rotation = rot;
+							kf->deltaTime = kfF[4];	// absolute time here
+						}
+					}
+				}
+			}
+#else
 			for(l = 0; l < numFrames; l++){
 				if(hasScale){
 					RwStreamRead(stream, buf, 0x2C);
@@ -1442,6 +1506,7 @@ CAnimManager::LoadAnimFile(RwStream *stream, bool compress, char (*uncompressedA
 					}
 				}
 			}
+#endif
 		}
 
 		if(!compressHier){

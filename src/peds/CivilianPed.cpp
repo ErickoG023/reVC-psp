@@ -49,6 +49,10 @@ CCivilianPed::CCivilianPed(ePedType pedtype, uint32 mi) : CPed(pedtype)
 void
 CCivilianPed::CivilianAI(void)
 {
+#ifdef PSP
+	if (!bRespondsToThreats)
+		return;
+#endif
 	if (CTimer::GetTimeInMilliseconds() <= m_fleeTimer || m_objective != OBJECTIVE_NONE && !bRespondsToThreats
 		|| !IsPedInControl())  {
 

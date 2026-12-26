@@ -151,8 +151,18 @@ pspGpsUpdate(void)
 	}
 	uint32 now = CTimer::GetTimeInMilliseconds();
 	gpsTarget = target;	// moving targets: keep the end of the line on them
-	if(id == gpsTargetId && now - gpsLastSearch < 1000)
-		return;
+	if(id == gpsTargetId){
+		uint32 elapsed = now - gpsLastSearch;
+		if(elapsed < 1200u)
+			return;
+		if(elapsed < 3000u && gpsNumNodes > 0){
+			int lim = gpsNumNodes < 4 ? gpsNumNodes : 4;
+			for(int ni = 0; ni < lim; ni++){
+				if((CVector2D(pos) - CVector2D(gpsNodes[ni]->GetPosition())).MagnitudeSqr() < SQR(60.0f))
+					return;
+			}
+		}
+	}
 	gpsLastSearch = now;
 	gpsTargetId = id;
 	target.z = pos.z;

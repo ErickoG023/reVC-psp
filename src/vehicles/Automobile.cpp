@@ -1,5 +1,8 @@
 #include "common.h"
 #include "main.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "General.h"
 #include "RwHelper.h"
@@ -334,6 +337,30 @@ CAutomobile::ProcessControl(void)
 			   pDriver->CharCreatedBy != MISSION_CHAR)
 				pDriver->SetObjective(OBJECTIVE_LEAVE_CAR, this);
 		}
+#ifdef PSP
+	if(pspQoL.autoFlip && this == FindPlayerVehicle() && !IsRealHeli() && !IsRealPlane() && GetStatus() != STATUS_WRECKED){
+		static uint32 s_upsideDownMs = 0;
+		if(IsUpsideDown() && m_vecMoveSpeed.MagnitudeSqr() < 0.01f && m_vecTurnSpeed.MagnitudeSqr() < 0.01f){
+			s_upsideDownMs += (uint32)CTimer::GetTimeStepInMilliseconds();
+			if(s_upsideDownMs >= 600u){
+				CVector fwd = GetForward();
+				float hdg = CGeneral::GetATanOfXY(fwd.x, fwd.y) - HALFPI;
+				CVector p = GetPosition();
+				p.z += 0.85f;
+				SetOrientation(0.0f, 0.0f, hdg);
+				SetPosition(p);
+				SetMoveSpeed(0.0f, 0.0f, 0.0f);
+				SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				if(m_fHealth < 300.0f)
+					m_fHealth = 300.0f;
+				m_fFireBlowUpTimer = 0.0f;
+				s_upsideDownMs = 0;
+			}
+		}else{
+			s_upsideDownMs = 0;
+		}
+	}
+#endif
 
 	ActivateBombWhenEntered();
 
@@ -5183,7 +5210,7 @@ CAutomobile::BlowUpCarsInPath(void)
 {
 	int i;
 
-	if(m_vecMoveSpeed.Magnitude() > 0.1f && bTankDetonateCars)
+	if(m_vecMoveSpeed.MagnitudeSqr() > 0.01f && bTankDetonateCars)
 		for(i = 0; i < m_nCollisionRecords; i++)
 			if(m_aCollisionRecords[i] &&
 			   m_aCollisionRecords[i]->IsVehicle() &&

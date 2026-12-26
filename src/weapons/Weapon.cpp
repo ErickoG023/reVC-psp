@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "Weapon.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "AnimBlendAssociation.h"
 #include "AudioManager.h"
 #include "BulletInfo.h"
@@ -964,7 +967,12 @@ CWeapon::FireInstantHit(CEntity *shooter, CVector *fireSource)
 		ahead.Normalise();
 #endif
 	}
-	else if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam()  )
+	else if ( shooter == FindPlayerPed() && (TheCamera.Cams[0].Using3rdPersonMouseCam()
+#ifdef PSP
+		|| (pspQoL.thirdPersonAim && CPad::GetPad(0)->GetTarget() && !TheCamera.Using1stPersonWeaponMode() &&
+		    m_eWeaponType != WEAPONTYPE_SNIPERRIFLE && m_eWeaponType != WEAPONTYPE_LASERSCOPE && m_eWeaponType != WEAPONTYPE_CAMERA)
+#endif
+	) )
 	{
 #ifdef FREE_CAM
 		if (CCamera::bFreeCam) {
@@ -2088,16 +2096,42 @@ CWeapon::FireProjectile(CEntity *shooter, CVector *fireSource, float power)
 		if ( shooter->IsPed() && ((CPed*)shooter)->IsPlayer() )
 		{
 			int16 mode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
-			if (!( mode == CCam::MODE_M16_1STPERSON
+			bool in1stPerson = ( mode == CCam::MODE_M16_1STPERSON
 				|| mode == CCam::MODE_SNIPER
 				|| mode == CCam::MODE_ROCKETLAUNCHER
 				|| mode == CCam::MODE_M16_1STPERSON_RUNABOUT
 				|| mode == CCam::MODE_SNIPER_RUNABOUT
-				|| mode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT) )
+				|| mode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT );
+			if ( !in1stPerson
+#ifdef PSP
+				&& !pspQoL.thirdPersonAim
+#endif
+			)
 			{
 				return false;
 			}
 
+#ifdef PSP
+			if (!in1stPerson && pspQoL.thirdPersonAim) {
+				CPlayerPed *pl = (CPlayerPed*)shooter;
+				CVector aimDir;
+				if (pl->m_pPointGunAt != nil) {
+					CVector tPos = pl->m_pPointGunAt->GetPosition();
+					if (pl->m_pPointGunAt->IsPed())
+						((CPed*)pl->m_pPointGunAt)->m_pedIK.GetComponentPosition(tPos, PED_MID);
+					aimDir = tPos - *fireSource;
+				} else {
+					CVector raySrc, rayDst;
+					TheCamera.Find3rdPersonCamTargetVector(55.0f, *fireSource, raySrc, rayDst);
+					aimDir = rayDst - *fireSource;
+				}
+				if (aimDir.MagnitudeSqr() > 0.01f)
+					aimDir.Normalise();
+				else
+					aimDir = shooter->GetForward();
+				*fireSource += aimDir * 1.15f;
+			} else
+#endif
 			*fireSource += TheCamera.Cams[TheCamera.ActiveCam].Front;
 		}
 		else

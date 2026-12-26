@@ -7,6 +7,71 @@
 #include "AnimBlendAssociation.h"
 #include "MemoryMgr.h"
 
+#ifdef PSP
+// Pre-allocated static BSS pools eliminate per-transition heap fragmentation
+// caused by CAnimBlendAssociation + 64B-aligned CAnimBlendNode array alloc/free churn.
+enum {
+	PSP_ASSOC_POOL_CAP = 192,
+	PSP_NODE_SLOT_MAX = 32,
+	PSP_NODE_POOL_CAP = 256
+};
+struct PspAssocSlot {
+	uint8 data[sizeof(CAnimBlendAssociation)];
+};
+static PspAssocSlot __attribute__((aligned(16))) s_pspAssocPool[PSP_ASSOC_POOL_CAP];
+static int16 s_pspAssocFree[PSP_ASSOC_POOL_CAP];
+static int32 s_pspAssocFreeTop = -1;
+
+struct PspNodeSlot {
+	uint8 data[((PSP_NODE_SLOT_MAX * sizeof(CAnimBlendNode) + 63) & ~63)];
+};
+static PspNodeSlot __attribute__((aligned(64))) s_pspNodePool[PSP_NODE_POOL_CAP];
+static int16 s_pspNodeFree[PSP_NODE_POOL_CAP];
+static int32 s_pspNodeFreeTop = -1;
+
+void*
+CAnimBlendAssociation::operator new(size_t sz)
+{
+	if(s_pspAssocFreeTop < 0){
+		s_pspAssocFreeTop = PSP_ASSOC_POOL_CAP;
+		for(int i = 0; i < PSP_ASSOC_POOL_CAP; i++)
+			s_pspAssocFree[i] = (int16)(PSP_ASSOC_POOL_CAP - 1 - i);
+	}
+	if(sz <= sizeof(PspAssocSlot) && s_pspAssocFreeTop > 0){
+		int idx = s_pspAssocFree[--s_pspAssocFreeTop];
+		return &s_pspAssocPool[idx];
+	}
+	return malloc(sz);
+}
+
+void
+CAnimBlendAssociation::operator delete(void *p)
+{
+	if(p == nil)
+		return;
+	uintptr a = (uintptr)p;
+	uintptr base = (uintptr)s_pspAssocPool;
+	if(a >= base && a < base + sizeof(s_pspAssocPool)){
+		int idx = (int)((a - base) / sizeof(PspAssocSlot));
+		s_pspAssocFree[s_pspAssocFreeTop++] = (int16)idx;
+		return;
+	}
+	free(p);
+}
+
+void*
+CAnimBlendAssociation::operator new[](size_t sz)
+{
+	return malloc(sz);
+}
+
+void
+CAnimBlendAssociation::operator delete[](void *p)
+{
+	free(p);
+}
+#endif
+
 CAnimBlendAssociation::CAnimBlendAssociation(void)
 {
 	groupId = -1;
@@ -46,7 +111,17 @@ void
 CAnimBlendAssociation::AllocateAnimBlendNodeArray(int n)
 {
 	int i;
-
+#ifdef PSP
+	if(s_pspNodeFreeTop < 0){
+		s_pspNodeFreeTop = PSP_NODE_POOL_CAP;
+		for(int k = 0; k < PSP_NODE_POOL_CAP; k++)
+			s_pspNodeFree[k] = (int16)(PSP_NODE_POOL_CAP - 1 - k);
+	}
+	if(n > 0 && n <= PSP_NODE_SLOT_MAX && s_pspNodeFreeTop > 0){
+		int idx = s_pspNodeFree[--s_pspNodeFreeTop];
+		nodes = (CAnimBlendNode*)&s_pspNodePool[idx];
+	}else
+#endif
 	nodes = (CAnimBlendNode*)RwMallocAlign(n*sizeof(CAnimBlendNode), 64);
 	for(i = 0; i < n; i++)
 		nodes[i].Init();
@@ -55,8 +130,20 @@ CAnimBlendAssociation::AllocateAnimBlendNodeArray(int n)
 void
 CAnimBlendAssociation::FreeAnimBlendNodeArray(void)
 {
-	if(nodes)
+	if(nodes){
+#ifdef PSP
+		uintptr a = (uintptr)nodes;
+		uintptr base = (uintptr)s_pspNodePool;
+		if(a >= base && a < base + sizeof(s_pspNodePool)){
+			int idx = (int)((a - base) / sizeof(PspNodeSlot));
+			s_pspNodeFree[s_pspNodeFreeTop++] = (int16)idx;
+			nodes = nil;
+			return;
+		}
+#endif
 		RwFreeAlign(nodes);
+		nodes = nil;
+	}
 }
 
 void

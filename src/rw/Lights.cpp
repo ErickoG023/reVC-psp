@@ -15,6 +15,7 @@
 #include "Camera.h"
 #include "World.h"
 #include "Vehicle.h"
+#include "../skel/psp/psptune.h"
 namespace rw { namespace psp { void setStaticWorldAmbient(float32 r, float32 g, float32 b); } }
 #endif
 
@@ -477,5 +478,7 @@ SyncPspDynamicPointLights(void)
 		}
 	}
 	rw::psp::setDynamicPointLights(best, count);
+	pspPerfAccum.ptLightsSum += (unsigned int)num;
+	pspPerfAccum.dynPtLightsSum += (unsigned int)count;
 }
 #endif

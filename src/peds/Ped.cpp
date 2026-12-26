@@ -33,6 +33,9 @@
 #include "Range2D.h" 
 #include "Streaming.h"
 #include "PedAttractor.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "GameLogic.h"
 #include "Bike.h"
 #include "WindModifiers.h"
@@ -1858,6 +1861,9 @@ CPed::ProcessControl(void)
 				}
 			}
 		}
+#ifdef PSP
+		pspPerfAccum.pAI++;
+#endif
 
 		if (!IsPedInControl() || m_nWaitState != WAITSTATE_FALSE || 0.01f * CTimer::GetTimeStep() <= m_fDistanceTravelled
 			|| (m_nStoredMoveState != PEDMOVE_WALK && m_nStoredMoveState != PEDMOVE_RUN && m_nStoredMoveState != PEDMOVE_SPRINT))
@@ -2560,7 +2566,13 @@ CPed::ProcessControl(void)
 
 		if (m_nPedState != PED_DIE || bIsPedDieAnimPlaying) {
 			RequestDelayedWeapon();
+#ifdef PSP
+			if (IsPlayer() || bDoBloodyFootprints ||
+			    (!bOffscreen && (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() <= SQR(30.0f)))
+				PlayFootSteps();
+#else
 			PlayFootSteps();
+#endif
 			if (m_nPedState != PED_DEAD) {
 				CalculateNewVelocity();
 				CalculateNewOrientation();
@@ -2927,8 +2939,18 @@ CPed::ProcessEntityCollision(CEntity *collidingEnt, CColPoint *collidingPoints)
 			bCollisionProcessed = true;
 			m_fCollisionSpeed += m_vecMoveSpeed.Magnitude2D() * CTimer::GetTimeStep();
 			bStillOnValidPoly = false;
+#ifdef PSP
+			bool pspDistPed = !IsPlayer() && (bOffscreen || (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > SQR(45.0f));
+			bool pspRelaxPoly = !IsPlayer() && !bHitSteepSlope && Abs(m_vecMoveSpeed.z) < 0.05f &&
+				(pspDistPed || m_nPedState == PED_WANDER_PATH || m_nPedState == PED_SEEK_POS ||
+				 m_nPedState == PED_SEEK_ENTITY || m_nPedState == PED_FOLLOW_PATH);
+			float pspMaxColSpd = pspDistPed ? 3.5f : 2.0f;
+			if (IsPlayer() || (m_fCollisionSpeed >= 1.0f &&
+				(m_fCollisionSpeed >= pspMaxColSpd || !pspRelaxPoly))) {
+#else
 			if (IsPlayer() || m_fCollisionSpeed >= 1.0f
 				&& (m_fCollisionSpeed >= 2.0f || m_nPedState != PED_WANDER_PATH)) {
+#endif
 				m_collPoly.valid = false;
 				m_fCollisionSpeed = 0.0f;
 				bHitSteepSlope = false;
@@ -3064,6 +3086,11 @@ CPed::ProcessEntityCollision(CEntity *collidingEnt, CColPoint *collidingPoints)
 		}
 	}
 
+#ifdef PSP
+	if (collidingEnt->IsPed() && !IsPlayer() && !((CPed*)collidingEnt)->IsPlayer() &&
+	    (bOffscreen || (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > SQR(40.0f)))
+		return 0;
+#endif
 	int ourCollidedSpheres = CCollision::ProcessColModels(GetMatrix(), *ourCol, collidingEnt->GetMatrix(), *hisCol, collidingPoints, nil, nil);
 	if (ourCollidedSpheres > 0 || belowTorsoCollided) {
 		AddCollisionRecord(collidingEnt);
@@ -5028,7 +5055,11 @@ CPed::Render(void)
 
 	CEntity::Render();
 
-	if(m_pWeaponModel){
+	if(m_pWeaponModel
+#ifdef PSP
+	   && (IsPlayer() || CVisibilityPlugins::GetDistanceSquaredFromCamera(RpClumpGetFrame(GetClump())) < CVisibilityPlugins::ms_pedLod1Dist)
+#endif
+	){
 		RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(GetClump());
 		int idx = RpHAnimIDGetIndex(hier, m_pFrames[PED_HANDR]->nodeID);
 		RwMatrix *mat = &RpHAnimHierarchyGetMatrixArray(hier)[idx];

@@ -251,8 +251,9 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 	// shadows=0: no light pools, blood, scorch marks or other ground decals
 	if(pspTune.shadows < 1) return false;
 	// Tighten ground decal / light-pool distance on PSP to reduce eDRAM alpha fillrate
-	if(fDrawDistance > 28.0f)
-		fDrawDistance = 28.0f;
+	float maxStaticDist = pspEnhancedLightsMenu ? 36.0f : 28.0f;
+	if(fDrawDistance > maxStaticDist)
+		fDrawDistance = maxStaticDist;
 #endif
 	ASSERT(pPosn != nil);
 
@@ -355,7 +356,7 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 		else
 		{
 #ifdef PSP
-			const int32 maxStaticSlots = 24;
+			const int32 maxStaticSlots = pspEnhancedLightsMenu ? 32 : 24;
 #else
 			const int32 maxStaticSlots = MAX_STATICSHADOWS;
 #endif
@@ -488,7 +489,8 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowType, RwTexture *pTexture, CVector
 	if(pShadow == nil){
 		if(ShadowsStoredToBeRendered >= 24)
 			return;
-		if((*pPosn - TheCamera.GetPosition()).MagnitudeSqr2D() > 22.0f * 22.0f)
+		float maxDynDist = pspEnhancedLightsMenu ? 26.0f : 22.0f;
+		if((*pPosn - TheCamera.GetPosition()).MagnitudeSqr2D() > maxDynDist * maxDynDist)
 			return;
 	}
 #endif
@@ -527,7 +529,11 @@ CShadows::StoreShadowForVehicle(CVehicle *pCar, VEH_SHD_TYPE type)
 	if(pspTune.shadows < 1) return;
 #endif
 
-	if ( CTimeCycle::GetShadowStrength() != 0 )
+	if ( CTimeCycle::GetShadowStrength() != 0
+#ifdef PSP
+		|| pspEnhancedLightsMenu
+#endif
+	)
 	{
 		CVector CarPos = pCar->GetPosition();
 		float fDistToCamSqr = (CarPos - TheCamera.GetPosition()).MagnitudeSqr2D();
@@ -557,7 +563,7 @@ CShadows::StoreShadowForVehicle(CVehicle *pCar, VEH_SHD_TYPE type)
 				
 			default:
 #ifdef PSP
-				fDrawDistance = 15.0f;
+				fDrawDistance = pspEnhancedLightsMenu ? 22.0f : 15.0f;
 #else
 				fDrawDistance = 18.0f;
 #endif
@@ -578,6 +584,13 @@ CShadows::StoreShadowForVehicle(CVehicle *pCar, VEH_SHD_TYPE type)
 				nColorStrength = (int32)(fMult * CTimeCycle::GetShadowStrength());
 			else
 				nColorStrength = CTimeCycle::GetShadowStrength();
+#ifdef PSP
+			if(pspEnhancedLightsMenu){
+				int32 minContact = (fDistToCam >= (fDrawDistance * 0.75f)) ? (int32)(56.0f * fMult) : 56;
+				if(nColorStrength < minContact)
+					nColorStrength = minContact;
+			}
+#endif
 			
 			
 			float fVehicleHeight  = pCar->GetColModel()->boundingBox.GetSize().y;
@@ -773,7 +786,11 @@ CShadows::StoreCarLightShadow(CVehicle *pCar, int32 nID, RwTexture *pTexture, CV
 {
 	ASSERT(pCar != nil);
 #ifdef PSP
-	if(pspTune.shadows < 2) return;
+	if(pspEnhancedLightsMenu){
+		if(pspTune.shadows < 1) return;
+	}else{
+		if(pspTune.shadows < 2) return;
+	}
 #endif
 	ASSERT(pPosn != nil);
 
@@ -783,7 +800,12 @@ CShadows::StoreCarLightShadow(CVehicle *pCar, int32 nID, RwTexture *pTexture, CV
 						|| TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TOP_DOWN_PED
 						|| CCutsceneMgr::IsRunning();
 
+#ifdef PSP
+	bool bPlayerVeh = (pCar == FindPlayerVehicle());
+	float fDrawDistance = pspEnhancedLightsMenu ? (bPlayerVeh ? 24.0f : 22.0f) : 27.0f;
+#else
 	float fDrawDistance = 27.0f;
+#endif
 
 	if ( fDistToCamSqr < SQR(fDrawDistance) || bSpecialCam )
 	{
@@ -803,12 +825,40 @@ CShadows::StoreCarLightShadow(CVehicle *pCar, int32 nID, RwTexture *pTexture, CV
 				nBlue  = (int32)(nBlue  * fMult);
 			}
 
+			int16 lightIntens = 128;
+#ifdef PSP
+			if(pspEnhancedLightsMenu){
+				// RGB565 additive headlight/taillight gain (~1.65x): warm halogen beam & crisp ruby brake glow
+				if(nRed == nGreen && nGreen == nBlue){
+					int nr = (int)(nRed * 1.65f);
+					int ng = (int)(nGreen * 1.60f);
+					int nb = (int)(nBlue * 1.47f);
+					nRed   = (uint8)(nr > 255 ? 255 : nr);
+					nGreen = (uint8)(ng > 255 ? 255 : ng);
+					nBlue  = (uint8)(nb > 255 ? 255 : nb);
+				}else if(nRed > 0 && nGreen == 0 && nBlue == 0){
+					int nr = (int)(nRed * 1.72f);
+					nRed   = (uint8)(nr > 255 ? 255 : nr);
+					nGreen = (nRed >= 24) ? 6u : 0u;
+					nBlue  = (nRed >= 24) ? 6u : 0u;
+				}else{
+					int nr = (int)(nRed * 1.65f);
+					int ng = (int)(nGreen * 1.65f);
+					int nb = (int)(nBlue * 1.65f);
+					nRed   = (uint8)(nr > 255 ? 255 : nr);
+					nGreen = (uint8)(ng > 255 ? 255 : ng);
+					nBlue  = (uint8)(nb > 255 ? 255 : nb);
+				}
+				lightIntens = 144;
+			}
+#endif
+
 			if ( pCar->m_vecMoveSpeed.Magnitude() * CTimeStep::ms_fTimeStep > 0.4f || pCar == FindPlayerVehicle() )
 			{
 				StoreShadowToBeRendered(SHADOWTYPE_ADDITIVE, pTexture, pPosn,
 						fFrontX, fFrontY,
 						fSideX, fSideY,
-						128, nRed, nGreen, nBlue,
+						lightIntens, nRed, nGreen, nBlue,
 						6.0f, false, 1.0f,
 						nil, pCar == FindPlayerVehicle());
 			}
@@ -817,8 +867,8 @@ CShadows::StoreCarLightShadow(CVehicle *pCar, int32 nID, RwTexture *pTexture, CV
 				StoreStaticShadow((uintptr)pCar + nID, SHADOWTYPE_ADDITIVE, pTexture, pPosn,
 						fFrontX, fFrontY,
 						fSideX, fSideY,
-						128, nRed, nGreen, nBlue,
-						6.0f, 1.0f, 27.0f,
+						lightIntens, nRed, nGreen, nBlue,
+						6.0f, 1.0f, fDrawDistance,
 						false, 0.4f);
 			}
 		}
@@ -911,7 +961,11 @@ CShadows::StoreShadowForPed(CPed *pPed, float fDisplacementX, float fDisplacemen
 	{
 		if ( !(pPed->bInVehicle && pPed->m_nPedState != PED_DRAG_FROM_CAR && pPed->m_nPedState != PED_EXIT_CAR) )
 		{
-			if ( CTimeCycle::GetShadowStrength() != 0 )
+			if ( CTimeCycle::GetShadowStrength() != 0
+#ifdef PSP
+		|| pspEnhancedLightsMenu
+#endif
+	)
 			{
 #ifdef USE_CUTSCENE_SHADOW_FOR_PED
 					CCutsceneShadow *pShadow = pPed->m_pRTShadow;
@@ -1064,7 +1118,11 @@ CShadows::StoreShadowForPole(CEntity *pPole, float fOffsetX, float fOffsetY, flo
 	if(pspTune.shadows < 2) return;
 #endif
 
-	if ( CTimeCycle::GetShadowStrength() != 0 )
+	if ( CTimeCycle::GetShadowStrength() != 0
+#ifdef PSP
+		|| pspEnhancedLightsMenu
+#endif
+	)
 	{
 		if ( pPole->GetUp().z < 0.5f )
 			return;

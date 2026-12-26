@@ -19,6 +19,9 @@
 #include "PedPlacement.h"
 #include "Ropes.h"
 #include "Stinger.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 CCopPed::CCopPed(eCopType copType, int32 modifier) : CPed(PEDTYPE_COP)
 {
@@ -693,8 +696,27 @@ CCopPed::ProcessControl(void)
 			m_pMyVehicle->AutoPilot.m_nCruiseSpeed = 17;
 		}
 	}
-	if (IsPedInControl() || m_nPedState == PED_DRIVING)
+	if (IsPedInControl() || m_nPedState == PED_DRIVING) {
+#ifdef PSP
+		bool doScan = true;
+		float copDistSq = (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr();
+		if (bOffscreen && copDistSq > SQR(75.0f)) {
+			uint32 k = CTimer::GetFrameCounter() + (uint32)((uintptr)this >> 6);
+			if ((k & 3u) != 0)
+				doScan = false;
+		} else if (copDistSq > SQR(45.0f)) {
+			uint32 k = CTimer::GetFrameCounter() + (uint32)((uintptr)this >> 6);
+			if ((k & 1u) != 0)
+				doScan = false;
+		}
+		if (doScan)
+			ScanForCrimes();
+		else
+			pspPerfAccum.pTh++;
+#else
 		ScanForCrimes();
+#endif
+	}
 
 	// They may have used goto to jump here in case of PED_ATTACK.
 	if (m_nPedState == PED_IDLE || m_nPedState == PED_ATTACK) {

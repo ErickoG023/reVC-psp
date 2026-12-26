@@ -1627,22 +1627,43 @@ void CParticle::Update()
 				}
 				else if ( psystem->Flags & ZCHECK_STEP )
 				{
-					CColPoint point;
-					CEntity *entity;
-
-					if ( CWorld::ProcessVerticalLine(particle->m_vecPosition, vecPos.z, point, entity, 
-														true, true, false, false, true, false, nil) )
+#ifdef PSP
+					bool pspSkipDebrisRay = false;
+					bool pspCheckVeh = true;
+					if ( psystem->m_Type == PARTICLE_DEBRIS2 )
 					{
-						if ( vecPos.z <= point.point.z )
+						pspCheckVeh = false;
+						if ( (particle->m_vecPosition - TheCamera.GetPosition()).MagnitudeSqr() > SQR(32.0f) )
+							pspSkipDebrisRay = true;
+						else if ( Abs(particle->m_vecVelocity.z) < 0.12f &&
+						          ((CTimer::GetFrameCounter() + (uint32)((uintptr)particle >> 5)) & 1u) != 0 )
+							pspSkipDebrisRay = true;
+					}
+					if ( !pspSkipDebrisRay )
+#endif
+					{
+						CColPoint point;
+						CEntity *entity;
+
+#ifdef PSP
+						if ( CWorld::ProcessVerticalLine(particle->m_vecPosition, vecPos.z, point, entity, 
+															true, pspCheckVeh, false, false, true, false, nil) )
+#else
+						if ( CWorld::ProcessVerticalLine(particle->m_vecPosition, vecPos.z, point, entity, 
+															true, true, false, false, true, false, nil) )
+#endif
 						{
-							vecPos.z = point.point.z;
-							if ( psystem->m_Type == PARTICLE_DEBRIS2 )
+							if ( vecPos.z <= point.point.z )
 							{
-								particle->m_vecVelocity.x *= 0.8f;
-								particle->m_vecVelocity.y *= 0.8f;
-								particle->m_vecVelocity.z *= -0.4f;
-								if ( particle->m_vecVelocity.z < 0.005f )
-									particle->m_vecVelocity.z = 0.0f;
+								vecPos.z = point.point.z;
+								if ( psystem->m_Type == PARTICLE_DEBRIS2 )
+								{
+									particle->m_vecVelocity.x *= 0.8f;
+									particle->m_vecVelocity.y *= 0.8f;
+									particle->m_vecVelocity.z *= -0.4f;
+									if ( particle->m_vecVelocity.z < 0.005f )
+										particle->m_vecVelocity.z = 0.0f;
+								}
 							}
 						}
 					}
@@ -1719,20 +1740,25 @@ void CParticle::Update()
 				{
 					if ( psystem->Flags & ZCHECK_STEP )
 					{
-						CColPoint point;
-						CEntity *entity;
-			
-						if ( CWorld::ProcessVerticalLine(particle->m_vecPosition, vecPos.z, point, entity,
-														true, false, false, false, true, false, nil) )
+#ifdef PSP
+						if ( (particle->m_vecPosition - TheCamera.GetPosition()).MagnitudeSqr() <= SQR(60.0f) )
+#endif
 						{
-							if ( vecPos.z <= point.point.z )
+							CColPoint point;
+							CEntity *entity;
+				
+							if ( CWorld::ProcessVerticalLine(particle->m_vecPosition, vecPos.z, point, entity,
+															true, false, false, false, true, false, nil) )
 							{
-								vecPos.z = point.point.z;
-								if ( psystem->m_Type == PARTICLE_HELI_ATTACK )
+								if ( vecPos.z <= point.point.z )
 								{
-									bRemoveParticle = true;
-									AddParticle(PARTICLE_STEAM, vecPos, CVector(0.0f, 0.0f, 0.05f), nil, 0.2f, 0, 0, 0, 0);
-									continue;
+									vecPos.z = point.point.z;
+									if ( psystem->m_Type == PARTICLE_HELI_ATTACK )
+									{
+										bRemoveParticle = true;
+										AddParticle(PARTICLE_STEAM, vecPos, CVector(0.0f, 0.0f, 0.05f), nil, 0.2f, 0, 0, 0, 0);
+										continue;
+									}
 								}
 							}
 						}
@@ -1845,6 +1871,21 @@ void CParticle::Render()
 	uint32 flags = DRAW_OPAQUE;
 	
 	RwRaster *prevFrame = nil;
+#ifdef PSP
+	static rw::psp::PspSprite2D s_pspPartSprites[64];
+	int32 pspPartSpriteCount = 0;
+	const float pspNearZ = CDraw::GetNearClipZ();
+	const float pspFarZ = CDraw::GetFarClipZ();
+	const float pspNearScreenZ = CSprite::GetNearScreenZ();
+	const float pspZScale = (CSprite::GetFarScreenZ() - pspNearScreenZ) * pspFarZ / (pspFarZ - pspNearZ);
+#define PSP_FLUSH_PART_SPRITES() do { \
+	if (pspPartSpriteCount > 0) { \
+		CSprite::FlushSpriteBuffer(); \
+		rw::psp::drawSprites2DBatch(s_pspPartSprites, pspPartSpriteCount); \
+		pspPartSpriteCount = 0; \
+	} \
+} while (0)
+#endif
 	
 	for ( int32 i = 0; i < MAX_PARTICLES; i++ )
 	{
@@ -1872,6 +1913,9 @@ void CParticle::Render()
 			if ( (flags & DRAW_OPAQUE) != (psystem->Flags & DRAW_OPAQUE)
 				|| (flags & DRAW_DARK) != (psystem->Flags & DRAW_DARK) )
 			{
+#ifdef PSP
+				PSP_FLUSH_PART_SPRITES();
+#endif
 				CSprite::FlushSpriteBuffer();
 				
 				if ( psystem->Flags & DRAW_OPAQUE )
@@ -1901,6 +1945,9 @@ void CParticle::Render()
 				RwRaster *curFrame = *frames;
 				if ( curFrame != prevFrame )
 				{
+#ifdef PSP
+					PSP_FLUSH_PART_SPRITES();
+#endif
 					CSprite::FlushSpriteBuffer();
 					RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)curFrame);
 					prevFrame = curFrame;
@@ -1920,6 +1967,9 @@ void CParticle::Render()
 				RwRaster *curFrame = frames[particle->m_nCurrentFrame];
 				if ( prevFrame != curFrame )
 				{
+#ifdef PSP
+					PSP_FLUSH_PART_SPRITES();
+#endif
 					CSprite::FlushSpriteBuffer();
 					RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)curFrame);
 					prevFrame = curFrame;
@@ -2188,6 +2238,9 @@ void CParticle::Render()
 						{
 							if ( particle->m_nRotation != 0 && i != PARTICLE_BEASTIE )
 							{					
+#ifdef PSP
+								pspPerfAccum.prtOth++;
+#endif
 								CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(coors.x, coors.y, coors.z,
 										particle->m_fSize * w, particle->m_fSize * h,
 										particle->m_Color.red,
@@ -2200,6 +2253,9 @@ void CParticle::Render()
 							}
 							else if ( psystem->Flags & SCREEN_TRAIL )
 							{
+#ifdef PSP
+								pspPerfAccum.prtOth++;
+#endif
 								float fRotation;
 								float fTrailLength;
 								
@@ -2251,6 +2307,9 @@ void CParticle::Render()
 							}
 							else if ( psystem->Flags & SPEED_TRAIL )
 							{
+#ifdef PSP
+								pspPerfAccum.prtOth++;
+#endif
 								CVector vecPrevPos = particle->m_vecPosition - particle->m_vecVelocity;
 								float fRotation;
 								float fTrailLength;
@@ -2294,6 +2353,9 @@ void CParticle::Render()
 							}
 							else if ( psystem->Flags & VERT_TRAIL )
 							{
+#ifdef PSP
+								pspPerfAccum.prtOth++;
+#endif
 								float fTrailLength = fabsf(particle->m_vecVelocity.z * 10.0f);
 	
 								CSprite::RenderBufferedOneXLUSprite(coors.x, coors.y, coors.z,
@@ -2308,6 +2370,9 @@ void CParticle::Render()
 							}
 							else if ( i == PARTICLE_RAINDROP_SMALL )
 							{
+#ifdef PSP
+								pspPerfAccum.prtOth++;
+#endif
 								CSprite::RenderBufferedOneXLUSprite(coors.x, coors.y, coors.z,
 										particle->m_fSize * w * 0.05f,
 										particle->m_fSize * h,
@@ -2320,7 +2385,31 @@ void CParticle::Render()
 							}
 							/*else if ( i == PARTICLE_BOAT_WAKE )*/
 							else
-							{							
+							{
+#ifdef PSP
+								float pw = particle->m_fSize * w;
+								float ph = particle->m_fSize * h;
+								if (pw > 0.0f && ph > 0.0f) {
+									pspPerfAccum.prtSpr++;
+									if (pspPartSpriteCount >= 64)
+										PSP_FLUSH_PART_SPRITES();
+									rw::psp::PspSprite2D &sp = s_pspPartSprites[pspPartSpriteCount++];
+									sp.x0 = coors.x - pw;
+									sp.y0 = coors.y - ph;
+									sp.x1 = coors.x + pw;
+									sp.y1 = coors.y + ph;
+									sp.u0 = 0.0f;
+									sp.v0 = 0.0f;
+									sp.u1 = 1.0f;
+									sp.v1 = 1.0f;
+									sp.screenZ = pspNearScreenZ + (coors.z - pspNearZ) * pspZScale / coors.z;
+									uint32 cr = (uint32)((particle->m_Color.red   * particle->m_nColorIntensity) >> 8);
+									uint32 cg = (uint32)((particle->m_Color.green * particle->m_nColorIntensity) >> 8);
+									uint32 cb = (uint32)((particle->m_Color.blue  * particle->m_nColorIntensity) >> 8);
+									sp.color = (cr & 0xFFu) | ((cg & 0xFFu) << 8) | ((cb & 0xFFu) << 16) | ((uint32)particle->m_nAlpha << 24);
+								} else {
+									pspPerfAccum.prtOth++;
+#endif
 								CSprite::RenderBufferedOneXLUSprite(coors.x, coors.y, coors.z,
 										particle->m_fSize * w,
 										particle->m_fSize * h,
@@ -2330,6 +2419,9 @@ void CParticle::Render()
 										particle->m_nColorIntensity,
 										1.0f / coors.z,
 										particle->m_nAlpha);
+#ifdef PSP
+								}
+#endif
 							}
 						}
 					}
@@ -2339,9 +2431,15 @@ void CParticle::Render()
 			particle = particle->m_pNext;
 		}
 
+#ifdef PSP
+		PSP_FLUSH_PART_SPRITES();
+#endif
 		CSprite::FlushSpriteBuffer();
 
 	}
+#ifdef PSP
+#undef PSP_FLUSH_PART_SPRITES
+#endif
 	
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);

@@ -3,6 +3,9 @@
 #endif
 #include "config.h"
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "RwHelper.h"
 #include "Radar.h"
@@ -748,6 +751,9 @@ void CRadar::DrawMap()
 		// 350 the 3x3 map tiles around the player can cover)
 		if (gN3dsRadarBottom)
 			m_radarRange = 210.0f + (m_radarRange - RADAR_MIN_RANGE) * (RADAR_MAX_RANGE - 210.0f) / (RADAR_MAX_RANGE - RADAR_MIN_RANGE);
+#elif defined(PSP)
+		if (pspQoL.radarZoom)
+			m_radarRange = 175.0f + (m_radarRange - RADAR_MIN_RANGE) * (RADAR_MAX_RANGE - 175.0f) / (RADAR_MAX_RANGE - RADAR_MIN_RANGE);
 #endif
 
 		vec2DRadarOrigin = CVector2D(FindPlayerCentreOfWorld_NoSniperShift());
@@ -1259,8 +1265,16 @@ CRadar::LoadTextures()
 	CTxdStore::PopCurrentTxd();
 }
 
+#ifdef PSP
+static int32 s_lastRadarX = -999, s_lastRadarY = -999;
+#endif
+
 void CRadar::RemoveRadarSections()
 {
+#ifdef PSP
+	s_lastRadarX = -999;
+	s_lastRadarY = -999;
+#endif
 	for (int i = 0; i < 8; i++)
 		for (int j = 0; j < 8; j++)
 			RemoveMapSection(i, j);
@@ -1483,6 +1497,12 @@ void CRadar::StreamRadarSections(const CVector &posn)
 
 void CRadar::StreamRadarSections(int32 x, int32 y)
 {
+#ifdef PSP
+	if (x == s_lastRadarX && y == s_lastRadarY)
+		return;
+	s_lastRadarX = x;
+	s_lastRadarY = y;
+#endif
 	for (int i = 0; i < RADAR_NUM_TILES; ++i) {
 		for (int j = 0; j < RADAR_NUM_TILES; ++j) {
 			if ((i >= x - 1 && i <= x + 1) && (j >= y - 1 && j <= y + 1))

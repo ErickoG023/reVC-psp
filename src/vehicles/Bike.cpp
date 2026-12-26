@@ -1,5 +1,8 @@
 #include "common.h"
 #include "General.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "Pad.h"
 #include "DMAudio.h"
 #include "Clock.h"
@@ -2577,6 +2580,10 @@ CBike::KnockOffRider(eWeaponType weapon, uint8 direction, CPed *ped, bool bGetBa
 	AnimationId anim = ANIM_STD_KO_FRONT;
 	if(ped == nil)
 		return;
+#ifdef PSP
+	if(pspQoL.bikeGrip && ped->IsPlayer() && weapon != WEAPONTYPE_DROWNING && !ped->DyingOrDead())
+		return;
+#endif
 
 	if(!ped->IsPlayer()){
 		if(bGetBackOn){

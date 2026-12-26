@@ -199,8 +199,8 @@ CCutsceneMgr::LoadCutsceneData(const char *szCutsceneName)
 	CGame::DrasticTidyUpMemory(true);
 #ifdef PSP
 	// cutscene animations and models need a lot of memory at once
-	extern void pspMakeRoomForCutscene(int needKB);
-	pspMakeRoomForCutscene(10*1024);	// (the yacht party in The Party needs this much)
+	extern void pspMakeRoomForCutscene(int needKB, const char *cutName);
+	pspMakeRoomForCutscene(12*1024, szCutsceneName);
 #endif
 
 	strcpy(ms_cutsceneName, szCutsceneName);

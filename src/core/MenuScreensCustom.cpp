@@ -100,10 +100,40 @@ static void PspFpsCounterAfterChange(int8 before, int8 after)
 	pspHudFpsVisible = after ? 1 : 0;
 	pspTune.showFps = pspHudFpsVisible;
 }
+static void PspCarReflAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyCarReflectionsImmediate((int)after);
+}
+static void PspColourFilterAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyColourFilterImmediate((int)after);
+}
+static void PspTrailsAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyTrailsImmediate((int)after);
+}
+static void PspLodLightsAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyLodLightsImmediate((int)after);
+}
+static void PspEnhancedLightsAfterChange(int8 before, int8 after)
+{
+	(void)before;
+	pspApplyEnhancedLightsImmediate((int)after);
+}
 #define PSP_DYNAMIC_FOG_TOGGLE \
-	MENUACTION_CFO_SELECT, "PSP_FGP", { new CCFOSelect((int8*)&pspFogPresetMenu, "Graphics", "FogPreset", pspFogPresetNames, 4, false, PspFogPresetAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_FGP", { new CCFOSelect((int8*)&pspFogPresetMenu, "Graphics", "FogPreset", pspFogPresetNames, 6, false, PspFogPresetAfterChange) }, 0, 0, MENUALIGN_LEFT, \
 	MENUACTION_CFO_SELECT, "PSP_FPS", { new CCFOSelect((int8*)&pspFpsLimitMenu, "Graphics", "FpsLimit", pspFpsLimitNames, 2, false, PspFpsLimitAfterChange) }, 0, 0, MENUALIGN_LEFT, \
-	MENUACTION_CFO_SELECT, "PSP_FPC", { new CCFOSelect((int8*)&pspFpsCounterMenu, "Graphics", "FpsCounter", off_on, 2, false, PspFpsCounterAfterChange) }, 0, 0, MENUALIGN_LEFT,
+	MENUACTION_CFO_SELECT, "PSP_FPC", { new CCFOSelect((int8*)&pspFpsCounterMenu, "Graphics", "FpsCounter", off_on, 2, false, PspFpsCounterAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_CRF", { new CCFOSelect((int8*)&pspCarReflMenu, "Graphics", "CarReflections", off_on, 2, false, PspCarReflAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_CFL", { new CCFOSelect((int8*)&pspColourFilterMenu, "Graphics", "ColourFilter", pspColourFilterNames, 3, false, PspColourFilterAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_TRL", { new CCFOSelect((int8*)&pspTrailsMenu, "Graphics", "Ps2Trails", pspTrailsNames, 3, false, PspTrailsAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_2DF", { new CCFOSelect((int8*)&pspLodLightsMenu, "Graphics", "LodLights", off_on, 2, false, PspLodLightsAfterChange) }, 0, 0, MENUALIGN_LEFT, \
+	MENUACTION_CFO_SELECT, "PSP_NLT", { new CCFOSelect((int8*)&pspEnhancedLightsMenu, "Graphics", "EnhancedLights", off_on, 2, false, PspEnhancedLightsAfterChange) }, 0, 0, MENUALIGN_LEFT,
 #else
 #define PSP_DYNAMIC_FOG_TOGGLE
 #endif
@@ -132,8 +162,21 @@ const char *filterNames[] = { "FEM_NON", "FEM_SIM", "FEM_NRM", "FEM_MOB" };
 const char *off_on[] = { "FEM_OFF", "FEM_ON" };
 #ifdef PSP
 const char *pspSniperAimNames[] = { "PSP_STD", "PSP_NRM" };
-const char *pspFogPresetNames[] = { "PSP_FGL", "PSP_FGM", "PSP_FGH", "PSP_FGD" };
+const char *pspFogPresetNames[] = { "PSP_FGL", "PSP_FGM", "PSP_FGH", "PSP_FGD", "PSP_FG2", "PSP_FGC" };
 const char *pspFpsLimitNames[] = { "PSP_F30", "PSP_F20" };
+const char *pspColourFilterNames[] = { "FEM_OFF", "PSP_VCS", "PSP_PS2" };
+const char *pspTrailsNames[] = { "FEM_OFF", "PSP_SPD", "PSP_PS2" };
+const char *pspVanillaImpNames[] = { "PSP_VAN", "PSP_IMP" };
+const char *pspAimSensNames[] = { "PSP_NRM", "PSP_FGL", "PSP_FGH" };
+const char *pspCarCamNames[] = { "PSP_VAN", "PSP_HGR" };
+const char *pspRadarZoomNames[] = { "PSP_VAN", "PSP_WDE" };
+
+void RestoreDefQoL(int8 action) {
+	if (action != FEOPTION_ACTION_SELECT)
+		return;
+	pspResetQoLDefaults();
+	FrontEndMenuManager.SaveSettings();
+}
 #endif
 
 void RestoreDefGraphics(int8 action) {
@@ -164,6 +207,16 @@ void RestoreDefGraphics(int8 action) {
 		pspFpsCounterMenu = 0;
 		pspHudFpsVisible = 0;
 		pspTune.showFps = 0;
+		pspCarReflMenu = 0;
+		pspApplyCarReflectionsImmediate(0);
+		pspColourFilterMenu = 0;
+		pspApplyColourFilterImmediate(0);
+		pspTrailsMenu = 0;
+		pspApplyTrailsImmediate(0);
+		pspLodLightsMenu = 1;
+		pspApplyLodLightsImmediate(1);
+		pspEnhancedLightsMenu = 1;
+		pspApplyEnhancedLightsImmediate(1);
 	#endif
 	#ifdef GRAPHICS_MENU_OPTIONS // otherwise Frontend will handle those
 		FrontEndMenuManager.m_PrefsFrameLimiter = true;
@@ -173,7 +226,11 @@ void RestoreDefGraphics(int8 action) {
 		#endif
 		FrontEndMenuManager.m_PrefsUseWideScreen = false;
 		FrontEndMenuManager.m_nDisplayVideoMode = FrontEndMenuManager.m_nPrefsVideoMode;
-		CMBlur::BlurOn = false;
+		#ifdef PSP
+			CMBlur::BlurOn = true;
+		#else
+			CMBlur::BlurOn = false;
+		#endif
 		FrontEndMenuManager.SaveSettings();
 	#endif
 }
@@ -695,6 +752,9 @@ CMenuScreenCustom aScreens[] = {
 #ifdef GRAPHICS_MENU_OPTIONS
 		 MENUACTION_CHANGEMENU,		"FET_GFX", {nil, SAVESLOT_NONE, MENUPAGE_GRAPHICS_SETTINGS}, 0, 0, MENUALIGN_CENTER,
 #endif
+#ifdef PSP
+		 MENUACTION_CHANGEMENU,		"PSP_QOL", {nil, SAVESLOT_NONE, MENUPAGE_QOL_SETTINGS}, 0, 0, MENUALIGN_CENTER,
+#endif
 		 MENUACTION_CHANGEMENU,		"FEO_LAN", {nil, SAVESLOT_NONE, MENUPAGE_LANGUAGE_SETTINGS}, 0, 0, MENUALIGN_CENTER,
 		 MENUACTION_PLAYERSETUP,	"FET_PS", {nil, SAVESLOT_NONE, MENUPAGE_SKIN_SELECT}, 0, 0, MENUALIGN_CENTER,
 		 MENUACTION_GOBACK,			"FEDS_TB", {nil, SAVESLOT_NONE, 0}, 0, 0, MENUALIGN_CENTER,
@@ -866,6 +926,27 @@ CMenuScreenCustom aScreens[] = {
 		// re3.cpp inserts here pipeline selectors if neo/neo.txd exists and EXTENDED_PIPELINES defined
 		MENUACTION_CFO_DYNAMIC,	"FET_DEF", { new CCFODynamic(nil, nil, nil, nil, RestoreDefGraphics) }, 320, 0, MENUALIGN_CENTER,
 		MENUACTION_GOBACK,		"FEDS_TB", {nil, SAVESLOT_NONE, MENUPAGE_NONE}, 320, 0, MENUALIGN_CENTER,
+	},
+#endif
+
+#ifdef PSP
+	// MENUPAGE_QOL_SETTINGS (dedicated Quality-of-Life menu; 15 rows fit cleanly in 480x272)
+	{ "PSP_QOL", MENUPAGE_OPTIONS, new CCustomScreenLayout({40, 56, 20, true, true}), nil,
+		MENUACTION_CFO_SELECT,	"PSP_QAI", { new CCFOSelect((int8*)&pspQoL.autoAim,        "QoL", "AutoAim",        pspVanillaImpNames, 2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QAS", { new CCFOSelect((int8*)&pspQoL.aimSens,        "QoL", "AimSens",        pspAimSensNames,    3, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_Q3P", { new CCFOSelect((int8*)&pspQoL.thirdPersonAim, "QoL", "ThirdPersonAim", off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QHV", { new CCFOSelect((int8*)&pspQoL.moveHeavyWeap,  "QoL", "MoveHeavyWeap",  off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QWP", { new CCFOSelect((int8*)&pspQoL.keepWeapons,    "QoL", "KeepWeapons",    off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QRC", { new CCFOSelect((int8*)&pspQoL.quickCam,       "QoL", "QuickCam",       off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QCC", { new CCFOSelect((int8*)&pspQoL.carCam,         "QoL", "CarCam",         pspCarCamNames,     2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QSK", { new CCFOSelect((int8*)&pspQoL.noCamShake,     "QoL", "NoCamShake",     off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QBK", { new CCFOSelect((int8*)&pspQoL.bikeGrip,       "QoL", "BikeGrip",       off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QFL", { new CCFOSelect((int8*)&pspQoL.autoFlip,       "QoL", "AutoFlip",       off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QSP", { new CCFOSelect((int8*)&pspQoL.autoSprint,     "QoL", "AutoSprint",     off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QMP", { new CCFOSelect((int8*)&pspQoL.radarZoom,      "QoL", "RadarZoom",      pspRadarZoomNames,  2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_SELECT,	"PSP_QRD", { new CCFOSelect((int8*)&pspQoL.keepRadio,      "QoL", "KeepRadio",      off_on,             2, false) }, 0, 0, MENUALIGN_LEFT,
+		MENUACTION_CFO_DYNAMIC,	"FET_DEF", { new CCFODynamic(nil, nil, nil, nil, RestoreDefQoL) }, 320, 0, MENUALIGN_CENTER,
+		MENUACTION_GOBACK,		"FEDS_TB", { nil, SAVESLOT_NONE, MENUPAGE_NONE }, 320, 0, MENUALIGN_CENTER,
 	},
 #endif
 

@@ -1,5 +1,8 @@
 #include "common.h"
 #include <time.h>
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "soundlist.h"
 #include "MusicManager.h"
 #include "AudioManager.h"
@@ -576,6 +579,29 @@ cMusicManager::ServiceGameMode()
 		break;
 	}
 
+#ifdef PSP
+	{
+		// QoL: Keep Radio — remember the player's last tuned non-police/non-taxi station
+		// and apply it automatically when entering a new vehicle (unless scripted).
+		static CVehicle *s_lastRadioVeh = nil;
+		static int8 s_savedPlayerRadio = -1;
+		if (vehicle == nil) {
+			s_lastRadioVeh = nil;
+		} else if (pspQoL.keepRadio && !UsesPoliceRadio(vehicle) && !UsesTaxiRadio(vehicle)) {
+			if (vehicle != s_lastRadioVeh) {
+				s_lastRadioVeh = vehicle;
+				if (!m_bRadioSetByScript && s_savedPlayerRadio >= 0 && s_savedPlayerRadio <= RADIO_OFF)
+					vehicle->m_nRadioStation = (uint8)s_savedPlayerRadio;
+				else
+					s_savedPlayerRadio = (int8)vehicle->m_nRadioStation;
+			} else if (!m_bRadioSetByScript && gRetuneCounter == 0 && vehicle->m_nRadioStation <= RADIO_OFF) {
+				s_savedPlayerRadio = (int8)vehicle->m_nRadioStation;
+			}
+		} else {
+			s_lastRadioVeh = vehicle;
+		}
+	}
+#endif
 	if (m_bGameplayAllowsRadio) {
 		if (ped) {
 			if(!ped->DyingOrDead()) {
@@ -1342,7 +1368,11 @@ void
 cMusicManager::RecordRadioStats()
 {
 	if (m_nPlayingTrack < NUM_RADIOS) {
+#ifdef PSP
+		float time /*Rusty*/ = (float)(int32)CTimer::GetTimeInMillisecondsPauseMode();
+#else
 		double time /*Rusty*/ = CTimer::GetTimeInMillisecondsPauseMode();
+#endif
 		if (time > m_nLastTrackServiceTime)
 			aListenTimeArray[m_nPlayingTrack] += time - m_nLastTrackServiceTime;
 	}

@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "main.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "Draw.h"
 #include "World.h"
 #include "Vehicle.h"
@@ -331,12 +334,17 @@ CCamera::Process(void)
 	if(m_bUseNearClipScript)
 		RwCameraSetNearClipPlane(Scene.camera, m_fNearClipScript);
 #ifdef PSP
-	// Cutscenes ask for a 0.1 m near plane. With the PSP's 16 bit depth
-	// buffer that leaves 5-15 mm depth steps at the usual distance of the
-	// actors, and their clothes (several layers a few mm apart) flicker
-	// through each other. 0.4 m is still closer than any cutscene camera.
-	if(CCutsceneMgr::IsRunning() && RwCameraGetNearClipPlane(Scene.camera) < 0.4f)
-		RwCameraSetNearClipPlane(Scene.camera, 0.4f);
+	if(CCutsceneMgr::IsRunning()){
+		// Cutscenes expect a tight near plane (~0.1 m) and may not call SET_NEAR_CLIP,
+		// leaving DEFAULT_NEAR (1.25 m) active and slicing close-up CS_* characters.
+		// Floor script overrides at 0.25 m (2.5x finer 16-bit Z steps than 0.10 m so
+		// layered clothes avoid Z-fighting) and cap default near plane at 0.35 m.
+		float curNear = RwCameraGetNearClipPlane(Scene.camera);
+		if(curNear < 0.25f)
+			RwCameraSetNearClipPlane(Scene.camera, 0.25f);
+		else if(!m_bUseNearClipScript && curNear > 0.35f)
+			RwCameraSetNearClipPlane(Scene.camera, 0.35f);
+	}
 #endif
 
 	deltaBeta = newBeta - oldBeta;
@@ -569,6 +577,10 @@ CCamera::Process(void)
 	// Process Shake
 	float shakeStrength = m_fCamShakeForce - 0.28f*(CTimer::GetTimeInMilliseconds()-m_uiCamShakeStart)/1000.0f;
 	shakeStrength = Clamp(shakeStrength, 0.0f, 2.0f);
+#ifdef PSP
+	if(pspQoL.noCamShake)
+		shakeStrength = 0.0f;
+#endif
 	int shakeRand = CGeneral::GetRandomNumber();
 	float shakeOffset = shakeStrength*0.1f;
 	GetMatrix().GetPosition().x += shakeOffset * ((shakeRand & 0xF) - 7);
@@ -2599,6 +2611,14 @@ CCamera::DrawBordersForWideScreen(void)
 {
 #ifdef PSP
 	m_fWideScreenReductionAmount = 0.0f;
+	if(m_WideScreenOn){
+		// Exact authored VC cutscene aspect ratio: (4/3) / (0.7 + 8/480) = 1.8605:1.
+		// On PSP 480x272 (1.7647:1), symmetric 7 px letterbox bars yield 258 px visible
+		// height (94.9% of LCD) and hide off-frame actors/edges without heavy cropping.
+		const float barH = 7.0f;
+		CSprite2d::DrawRect(CRect(0.0f, 0.0f, SCREEN_WIDTH, barH), CRGBA(0, 0, 0, 255));
+		CSprite2d::DrawRect(CRect(0.0f, SCREEN_HEIGHT - barH, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(0, 0, 0, 255));
+	}
 	return;
 #endif
 	float bottom, top;
@@ -3430,6 +3450,65 @@ CCamera::DontProcessObbeCinemaCamera(void)
 	bDidWeProcessAnyCinemaCam = false;
 }
 
+#ifdef PSP
+static float
+pspParseFloat(const char *s)
+{
+	while(*s == ' ' || *s == '\t')
+		s++;
+	bool neg = false;
+	if(*s == '-'){
+		neg = true;
+		s++;
+	}else if(*s == '+'){
+		s++;
+	}
+	float val = 0.0f;
+	while(*s >= '0' && *s <= '9'){
+		val = val * 10.0f + (float)(*s - '0');
+		s++;
+	}
+	if(*s == '.'){
+		s++;
+		float scale = 0.1f;
+		while(*s >= '0' && *s <= '9'){
+			val += (float)(*s - '0') * scale;
+			scale *= 0.1f;
+			s++;
+		}
+	}
+	if(*s == 'e' || *s == 'E'){
+		s++;
+		bool expNeg = false;
+		if(*s == '-'){
+			expNeg = true;
+			s++;
+		}else if(*s == '+'){
+			s++;
+		}
+		int exp = 0;
+		while(*s >= '0' && *s <= '9'){
+			if(exp < 40)
+				exp = exp * 10 + (*s - '0');
+			s++;
+		}
+		float p = 1.0f;
+		float base = expNeg ? 0.1f : 10.0f;
+		while(exp > 0){
+			if(exp & 1)
+				p *= base;
+			base *= base;
+			exp >>= 1;
+		}
+		val *= p;
+	}
+	return neg ? -val : val;
+}
+#define PSP_ATOF(tok) pspParseFloat(tok)
+#else
+#define PSP_ATOF(tok) atof(tok)
+#endif
+
 #ifdef GTA_TRAIN
 void
 CCamera::LoadTrainCamNodes(char const *name)
@@ -3482,46 +3561,46 @@ CCamera::LoadTrainCamNodes(char const *name)
 		case ';':	// game has the code for this duplicated but we handle both under the same case
 			switch((field+14)%14){
 			case 0:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.x = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.x = PSP_ATOF(token);
 				break;
 			case 1:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.y = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.y = PSP_ATOF(token);
 				break;
 			case 2:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.z = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecCamPosition.z = PSP_ATOF(token);
 				break;
 			case 3:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.x = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.x = PSP_ATOF(token);
 				break;
 			case 4:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.y = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.y = PSP_ATOF(token);
 				break;
 			case 5:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.z = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecPointToLookAt.z = PSP_ATOF(token);
 				break;
 			case 6:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.x = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.x = PSP_ATOF(token);
 				break;
 			case 7:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.y = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.y = PSP_ATOF(token);
 				break;
 			case 8:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.z = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMinPointInRange.z = PSP_ATOF(token);
 				break;
 			case 9:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.x = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.x = PSP_ATOF(token);
 				break;
 			case 10:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.y = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.y = PSP_ATOF(token);
 				break;
 			case 11:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.z = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_cvecMaxPointInRange.z = PSP_ATOF(token);
 				break;
 			case 12:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_fDesiredFOV = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_fDesiredFOV = PSP_ATOF(token);
 				break;
 			case 13:
-				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_fNearClip = atof(token);
+				m_arrTrainCamNode[m_uiNumberOfTrainCamNodes].m_fNearClip = PSP_ATOF(token);
 				m_uiNumberOfTrainCamNodes++;
 				break;
 			}
@@ -3658,7 +3737,7 @@ CCamera::LoadPathSplines(int file)
 #ifdef FIX_BUGS
 			if(i < MAX_NUM_OF_SPLINETYPES && j < CCamPathSplines::MAXPATHLENGTH)
 #endif
-			m_arrPathArray[i].m_arr_PathData[j] = atof(token);
+			m_arrPathArray[i].m_arr_PathData[j] = PSP_ATOF(token);
 			j++;
 			memset(token, 0, 32);
 			n = 0;
@@ -3668,7 +3747,7 @@ CCamera::LoadPathSplines(int file)
 #ifdef FIX_BUGS
 			if(i < MAX_NUM_OF_SPLINETYPES && j < CCamPathSplines::MAXPATHLENGTH)
 #endif
-			m_arrPathArray[i].m_arr_PathData[j] = atof(token);
+			m_arrPathArray[i].m_arr_PathData[j] = PSP_ATOF(token);
 			i++;
 			j = 0;
 			if (i == MAX_NUM_OF_SPLINETYPES)

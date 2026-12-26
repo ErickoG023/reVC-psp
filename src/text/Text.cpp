@@ -147,17 +147,66 @@ CText::Get(const char *key)
 			{ "PSP_FGM", "MEDIUM" },
 			{ "PSP_FGH", "HIGH" },
 			{ "PSP_FGD", "DYNAMIC" },
+			{ "PSP_FG2", "PS2" },
+			{ "PSP_FGC", "PC" },
 			{ "PSP_FPS", "FPS LIMIT" },
 			{ "PSP_F30", "30 FPS" },
 			{ "PSP_F20", "20 FPS" },
 			{ "PSP_FPC", "FPS COUNTER" },
+			{ "PSP_CRF", "CAR REFLECT" },
+			{ "PSP_CFL", "PS2 FILTER" },
+			{ "PSP_TRL", "PS2 TRAILS" },
+			{ "PSP_2DF", "2DFX LIGHTS" },
+			{ "PSP_NLT", "NIGHT LIGHTS" },
+			{ "PSP_QOL", "QOL SETTINGS" },
+			{ "PSP_QAI", "AUTO-AIM" },
+			{ "PSP_QAS", "AIM SENS" },
+			{ "PSP_Q3P", "3RD-P AIM" },
+			{ "PSP_QHV", "MOVE HEAVY" },
+			{ "PSP_QWP", "KEEP WEAPONS" },
+			{ "PSP_QRC", "QUICK CAM" },
+			{ "PSP_QCC", "CAR CAM" },
+			{ "PSP_QSK", "NO CAM SHAKE" },
+			{ "PSP_QBK", "BIKE GRIP" },
+			{ "PSP_QFL", "AUTO FLIP" },
+			{ "PSP_QSP", "AUTO SPRINT" },
+			{ "PSP_QMP", "RADAR ZOOM" },
+			{ "PSP_QRD", "KEEP RADIO" },
+			{ "PSP_VAN", "VANILLA" },
+			{ "PSP_IMP", "IMPROVED" },
+			{ "PSP_HGR", "HIGHER" },
+			{ "PSP_WDE", "WIDE" },
+			{ "PSP_VCS", "VCS" },
+			{ "PSP_PS2", "PS2" },
+			{ "PSP_SPD", "SPEED" },
 		};
 		static wchar buf[ARRAY_SIZE(extra)][32];
 		for(int i = 0; i < ARRAY_SIZE(extra); i++)
 			if(strcmp(key, extra[i][0]) == 0){
+				const char *src = extra[i][1];
+				if(FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH){
+					if(strcmp(key, "PSP_2DF") == 0)      src = "LUCES 2DFX";
+					else if(strcmp(key, "PSP_NLT") == 0) src = "LUCES NOCHE";
+					else if(strcmp(key, "PSP_QOL") == 0) src = "MEJORAS QOL";
+					else if(strcmp(key, "PSP_QAI") == 0) src = "AUTO-APUNTADO";
+					else if(strcmp(key, "PSP_QAS") == 0) src = "SENS. MIRA";
+					else if(strcmp(key, "PSP_Q3P") == 0) src = "MIRA 3RA P.";
+					else if(strcmp(key, "PSP_QHV") == 0) src = "MOV. PESADAS";
+					else if(strcmp(key, "PSP_QWP") == 0) src = "GUARDAR ARMAS";
+					else if(strcmp(key, "PSP_QRC") == 0) src = "CENTRAR CAM";
+					else if(strcmp(key, "PSP_QCC") == 0) src = "CAM. COCHE";
+					else if(strcmp(key, "PSP_QSK") == 0) src = "SIN TEMBLOR";
+					else if(strcmp(key, "PSP_QBK") == 0) src = "AGARRE MOTO";
+					else if(strcmp(key, "PSP_QFL") == 0) src = "VOLTEAR COCHE";
+					else if(strcmp(key, "PSP_QMP") == 0) src = "ZOOM RADAR";
+					else if(strcmp(key, "PSP_QRD") == 0) src = "FIJAR RADIO";
+					else if(strcmp(key, "PSP_IMP") == 0) src = "MEJORADO";
+					else if(strcmp(key, "PSP_HGR") == 0) src = "ALTA";
+					else if(strcmp(key, "PSP_WDE") == 0) src = "AMPLIO";
+				}
 				int j;
-				for(j = 0; extra[i][1][j] && j < 31; j++)
-					buf[i][j] = (uint8)extra[i][1][j];
+				for(j = 0; src[j] && j < 31; j++)
+					buf[i][j] = (uint8)src[j];
 				buf[i][j] = 0;
 				return buf[i];
 			}

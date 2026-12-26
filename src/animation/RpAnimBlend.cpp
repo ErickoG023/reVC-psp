@@ -490,9 +490,16 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender)
 
 #ifdef ANIM_COMPRESSION
 	if(clumpData->frames[0].flag & AnimBlendFrameData::COMPRESSED){
-		if(IsClumpSkinned(clump))
+		if(IsClumpSkinned(clump)){
+#ifdef PSP
+			if(doRender)
+				clumpData->ForAllFrames(FrameUpdateCallBackSkinnedCompressed, &updateData);
+			else
+				clumpData->ForAllFrames(FrameUpdateCallBackOffscreenCompressed, &updateData);
+#else
 			clumpData->ForAllFrames(FrameUpdateCallBackSkinnedCompressed, &updateData);
-		else
+#endif
+		}else
 			clumpData->ForAllFrames(FrameUpdateCallBackNonSkinnedCompressed, &updateData);
 	}else
 #endif
@@ -506,7 +513,9 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender)
 		clumpData->frames[0].flag &= ~AnimBlendFrameData::UPDATE_KEYFRAMES;
 	}else{
 		clumpData->ForAllFrames(FrameUpdateCallBackOffscreen, &updateData);
+#ifndef PSP
 		clumpData->frames[0].flag |= AnimBlendFrameData::UPDATE_KEYFRAMES;
+#endif
 	}
 
 	for(link = clumpData->link.next; link; link = link->next){

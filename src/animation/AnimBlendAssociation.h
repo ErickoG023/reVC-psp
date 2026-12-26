@@ -63,6 +63,12 @@ public:
 	float GetBlendAmount(float weight) { return IsPartial() ? blendAmount : blendAmount*weight; }
 	CAnimBlendNode *GetNode(int i) { return &nodes[i]; }
 
+#ifdef PSP
+	static void *operator new(size_t sz);
+	static void operator delete(void *p);
+	static void *operator new[](size_t sz);
+	static void operator delete[](void *p);
+#endif
 	CAnimBlendAssociation(void);
 	CAnimBlendAssociation(CAnimBlendAssociation &other);
 #ifndef FIX_BUGS

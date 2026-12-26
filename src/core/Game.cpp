@@ -1004,11 +1004,18 @@ void CGame::Process(void)
 #ifdef PSP
 	struct PspScopeUs {
 		unsigned int &acc;
+		unsigned int *mx;
 		unsigned int t0;
-		PspScopeUs(unsigned int &a) : acc(a), t0(pspTimeUs()) {}
-		~PspScopeUs() { acc += pspTimeUs() - t0; }
+		PspScopeUs(unsigned int &a, unsigned int *m = nil) : acc(a), mx(m), t0(pspTimeUs()) {}
+		~PspScopeUs() {
+			unsigned int dt = pspTimeUs() - t0;
+			acc += dt;
+			if (mx && dt > *mx) *mx = dt;
+		}
 	};
-	{ PspScopeUs _pspSt(pspPerfAccum.lStream);
+	{ PspScopeUs _pspSt(pspPerfAccum.lStream, &pspPerfAccum.mxSt);
+	pspPrevLap = pspLastLap;
+	pspLastLap = 30;
 #endif
 	CStreaming::Update();
 #ifdef PSP
@@ -1036,7 +1043,7 @@ void CGame::Process(void)
 
 		PUSH_MEMID(MEMID_SCRIPT);
 #ifdef PSP
-		{ PspScopeUs _pspSc(pspPerfAccum.lScript);
+		{ PspScopeUs _pspSc(pspPerfAccum.lScript, &pspPerfAccum.mxSc);
 #endif
 		CTheScripts::Process();
 #ifdef PSP
@@ -1112,7 +1119,11 @@ void CGame::Process(void)
 #endif
 		CWorld::Process();
 #ifdef PSP
-		pspPerfAccum.lWorld += pspTimeUs() - pspWorld0;
+		{
+			unsigned int pspWorldDt = pspTimeUs() - pspWorld0;
+			pspPerfAccum.lWorld += pspWorldDt;
+			if (pspWorldDt > pspPerfAccum.mxW) pspPerfAccum.mxW = pspWorldDt;
+		}
 #endif
 		POP_MEMID();
 		LAP(19);

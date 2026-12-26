@@ -2377,6 +2377,10 @@ CStreaming::RequestModelStream(int32 ch)
 		ms_channel[ch].streamIds[i] = -1;
 	// Now read the data
 	assert(!(ms_bLoadingBigModel && ch == 1));	// this would clobber the buffer
+#ifdef PSP
+	pspPerfAccum.stReads++;
+	pspPerfAccum.stSectors += (unsigned int)totalSize;
+#endif
 	if(CdStreamRead(ch, ms_pStreamingBuffer[ch], imgOffset+posn, totalSize) == STREAM_NONE)
 		debug("FUCKFUCKFUCK\n");
 	ms_channel[ch].state = CHANNELSTATE_READING;
@@ -2703,6 +2707,10 @@ CStreaming::LoadAllRequestedModels(bool priority)
 		DecrementRef(streamId);
 
 		if(ms_aInfoForModel[streamId].GetCdPosnAndSize(posn, size)){
+#ifdef PSP
+			pspPerfAccum.stReads++;
+			pspPerfAccum.stSectors += (unsigned int)size;
+#endif
 			do
 				status = CdStreamRead(0, ms_pStreamingBuffer[0], imgOffset+posn, size);
 			while(CdStreamSync(0) || status == STREAM_NONE);

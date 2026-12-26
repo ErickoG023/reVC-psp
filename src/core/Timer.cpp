@@ -91,6 +91,43 @@ void CTimer::Shutdown(void)
 #ifdef FIX_BUGS
 void CTimer::Update(void)
 { 
+#ifdef PSP
+	// Pure single-precision / integer timing on PSP Allegrex (zero software double calls).
+	// 1000/30 ms == 100/3 ms, so tracking 3x ms in uint32 is exact with zero drift.
+	static uint32 frameTimeLogicalX3 = 0;
+	static float frameTimeFractionScaled = 0.0f;
+
+	m_snPreviousTimeInMilliseconds = m_snTimeInMilliseconds;
+
+	RsTimerType timer = RsTimer();
+	uint32 updInMs = (uint32)(timer - oldPcTimer);
+	oldPcTimer = timer;
+
+	// count frames as if we're running at 30 fps
+	m_LogicalFramesPassed = 0;
+	frameTimeLogicalX3 += updInMs * 3u;
+	while (frameTimeLogicalX3 >= 100u) {
+		frameTimeLogicalX3 -= 100u;
+		m_LogicalFramesPassed++;
+	}
+	m_LogicalFrameCounter += m_LogicalFramesPassed;
+
+	m_snTimeInMillisecondsPauseMode += updInMs;
+
+	float frameTime = (float)(int32)updInMs * ms_fTimeScale;
+	frameTimeFractionScaled += frameTime;
+	uint32 scaledMs = (uint32)frameTimeFractionScaled;
+
+	if ( GetIsPaused() )
+		ms_fTimeStep = 0.0f;
+	else
+	{
+		m_snTimeInMilliseconds += scaledMs;
+		m_snTimeInMillisecondsNonClipped += scaledMs;
+		ms_fTimeStep = frameTime * (50.0f / 1000.0f);
+	}
+	frameTimeFractionScaled -= (float)(int32)scaledMs;
+#else
 	static double frameTimeLogical = 0.0;
 	static double frameTimeFraction = 0.0;
 	static double frameTimeFractionScaled = 0.0;
@@ -153,6 +190,7 @@ void CTimer::Update(void)
 	}
 	frameTimeFraction -= uint32(frameTimeFraction);
 	frameTimeFractionScaled -= uint32(frameTimeFractionScaled);
+#endif
 	
 	if ( ms_fTimeStep < 0.01f && !GetIsPaused() && !CSpecialFX::bSnapShotActive)
 		ms_fTimeStep = 0.01f;

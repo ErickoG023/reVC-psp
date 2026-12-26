@@ -84,7 +84,7 @@ namespace psp {
 #ifdef PSP_LITE
 #define LIST_SIZE (640*1024)	// PSP-1000: short draw distance, fewer draws
 #else
-#define LIST_SIZE (1536*1024)
+#define LIST_SIZE (640*1024)	// peak measured ~204 KB; keeps >3x headroom while freeing 896 KB BSS
 #endif
 
 static uint32 __attribute__((aligned(64))) displayList[LIST_SIZE/4];
@@ -131,6 +131,8 @@ float32 gpuFrameMs;
 uint32 lastFrameCpuUs;
 uint32 lastFrameRenderUs;
 uint32 lastFrameGeWaitUs;
+PspGeStats geStats;
+uint32 bakeRecTexSw, bakeRecTexUp;
 static uint32 frameLogicUs, frameVisUs, frameGeWaitUs, frameVblankWaitUs;
 
 void
@@ -141,6 +143,8 @@ frameTimingBegin(uint32 tStart)
 	frameVisUs = 0;
 	frameGeWaitUs = 0;
 	frameVblankWaitUs = 0;
+	geStats.vblankWaitUs = 0;
+	geStats.frameListEndUs = 0;
 }
 
 void
@@ -436,6 +440,15 @@ drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void 
 	*p++ = (4 << 24) | (prim << 16) | count;
 	gu_list->current = p;
 	vertsDrawn += count;
+	{
+		uint32 tris = 0;
+		if(prim == GU_TRIANGLES) tris = (uint32)count / 3u;
+		else if((prim == GU_TRIANGLE_STRIP || prim == GU_TRIANGLE_FAN) && count >= 3) tris = (uint32)(count - 2);
+		else if(prim == GU_SPRITES) tris = (uint32)count;
+		geStats.draws++;
+		geStats.verts += (uint32)count;
+		geStats.tris += tris;
+	}
 	if(++drawsSinceStall >= 32)
 		kickGE();
 }
@@ -725,6 +738,8 @@ bindRaster(Raster *raster)
 			*p++ = (0xC4u << 24) | (uint32)blocks;				// CLUT_LOAD
 			ge.clutPtr = natras->palette;
 			ge.clutBlocks = blocks;
+			geStats.texUp++;
+			bakeRecTexUp++;
 		}
 	}
 	for(int32 i = 0; i < n; i++){
@@ -735,6 +750,8 @@ bindRaster(Raster *raster)
 	}
 	gu_list->current = p;
 	*gu_list->current++ = 0xCBu << 24;	// TEX_FLUSH
+	geStats.texSw++;
+	bakeRecTexSw++;
 }
 
 void
@@ -1183,11 +1200,19 @@ bakeFrameStart(void)
 		bakeFull = false;
 		bakeEpoch++;
 		bakeStats[3]++;
+		geStats.bakeResets++;
 	}
 }
 
 // everything a mesh draw may set, except the matrices, the lights and the
 // fog distances (set outside the recorded commands)
+void
+invalidateBake(void)
+{
+	bakeEpoch++;
+	geStats.bakeResets++;
+}
+
 static void
 bakeForgetState(void)
 {
@@ -1226,6 +1251,8 @@ bakeRecordStart(int32 lit)
 	set3DMatrices();
 	bakeForgetState();
 	bakeRecTouchesLights = false;
+	bakeRecTexSw = 0;
+	bakeRecTexUp = 0;
 	if(!lit)
 		lightCache.n = -1;	// (an unlit mesh then switches the lights off itself)
 	return gu_list->current;
@@ -1728,6 +1755,11 @@ showRaster(Raster *raster, uint32 flags)
 	uint32 used = (uint32)sceGuCheckList();
 	if(used > listPeakBytes)
 		listPeakBytes = used;
+	geStats.geListCap = LIST_SIZE;
+	geStats.geListSum += used;
+	if(used > geStats.geListPeak)
+		geStats.geListPeak = used;
+	geStats.vblankWaitUs = frameVblankWaitUs;
 	uint32 tPreFinish = sceKernelGetSystemTimeLow();
 	if(frameStartUs != 0){
 		uint32 elapsedUs = tPreFinish - frameStartUs;
@@ -1760,7 +1792,10 @@ showRaster(Raster *raster, uint32 flags)
 		}
 		frameStartUs = 0;
 	}
+	frameVblankWaitUs = 0;
+	frameGeWaitUs = 0;
 	sceGuFinish();	// GE keeps working while the CPU starts the next frame
+	geStats.frameListEndUs = sceKernelGetSystemTimeLow();
 	frameOpen = false;
 	pendingIdx = drawIdx;
 	(void)flags;	// no tearing either way: flips happen on vblank
@@ -1868,6 +1903,7 @@ forgetGeState(void)
 	invalidateLightingCache();	// (material colour, lights)
 	matrixMode = -1;
 	curDepthBias = -1;
+	inSystemDialog = 0;
 }
 
 void
@@ -2125,6 +2161,124 @@ im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 	drawCalls++;
 }
 
+#define SPRITE2D_BATCH_MAX 64
+static GeVert2DT sprite2dScratch[SPRITE2D_BATCH_MAX * 2];
+
+// Clean-room batched GU_SPRITES submission (2 verts/quad, through-mode 2D).
+// Respects active RW raster/blend/depth state, flushes im2dBatchBuf first,
+// clips strictly to framebuffer bounds (and 0..4095 GE limits), and writes
+// identical Z and packed ABGR color to both vertices. Zero heap allocations.
+void
+drawSprites2DBatch(const PspSprite2D *sprites, int32 count)
+{
+	if(sprites == nil || count <= 0)
+		return;
+	flushIm2DBatch();
+	ensureFrame();
+	if(listFull || !haveListSpace())
+		return;
+
+	Camera *cam = (Camera*)engine->currentCamera;
+	int32 ox = 0, oy = 0, fbW = SCR_WIDTH, fbH = SCR_HEIGHT;
+	if(cam && cam->frameBuffer){
+		Raster *fb = cam->frameBuffer;
+		fbW = fb->width;
+		fbH = fb->height;
+		if(fb != fb->parent){
+			ox = fb->offsetX;
+			oy = fb->offsetY;
+		}
+	}
+	float32 maxX = (float32)fbW, maxY = (float32)fbH;
+	float32 fOx = (float32)ox, fOy = (float32)oy;
+
+	Raster *ras = rs.raster;
+	PspRaster *natras = ras ? GETPSPRASTEREXT(ras) : nil;
+	if(natras && (natras->data == nil || natras->levelWidth[0] == 0 || natras->levelHeight[0] == 0))
+		natras = nil;
+	float32 tw = natras ? (float32)natras->levelWidth[0] : 1.0f;
+	float32 th = natras ? (float32)natras->levelHeight[0] : 1.0f;
+
+	int32 idx = 0;
+	bool prepared = false;
+	while(idx < count){
+		int32 chunk = count - idx;
+		if(chunk > SPRITE2D_BATCH_MAX)
+			chunk = SPRITE2D_BATCH_MAX;
+		GeVert2DT *dst = sprite2dScratch;
+		int32 outSprites = 0;
+		for(int32 i = 0; i < chunk; i++){
+			const PspSprite2D &s = sprites[idx + i];
+			float32 x0 = s.x0, y0 = s.y0, x1 = s.x1, y1 = s.y1;
+			float32 w = x1 - x0;
+			float32 h = y1 - y0;
+			if(w <= 0.0f || h <= 0.0f)
+				continue;
+			if(x1 <= 0.0f || y1 <= 0.0f || x0 >= maxX || y0 >= maxY)
+				continue;
+			float32 u0 = s.u0, v0 = s.v0, u1 = s.u1, v1 = s.v1;
+			float32 du = (u1 - u0) / w;
+			float32 dv = (v1 - v0) / h;
+			if(x0 < 0.0f){ u0 += du * (-x0); x0 = 0.0f; }
+			if(x1 > maxX){ u1 -= du * (x1 - maxX); x1 = maxX; }
+			if(y0 < 0.0f){ v0 += dv * (-y0); y0 = 0.0f; }
+			if(y1 > maxY){ v1 -= dv * (y1 - maxY); y1 = maxY; }
+			if(x1 <= x0 || y1 <= y0)
+				continue;
+			x0 += fOx; x1 += fOx;
+			y0 += fOy; y1 += fOy;
+			if(x0 < 0.0f || y0 < 0.0f || x1 > 4095.0f || y1 > 4095.0f)
+				continue;
+
+			float32 sz = s.screenZ;
+			if(sz < 0.0f) sz = 0.0f;
+			else if(sz > 1.0f) sz = 1.0f;
+			float32 gz = 65535.0f * (1.0f - sz);
+			if(gz < 0.0f) gz = 0.0f;
+			else if(gz > 65535.0f) gz = 65535.0f;
+			uint32 col = s.color;
+
+			dst[0].u = u0 * tw; dst[0].v = v0 * th; dst[0].color = col;
+			dst[0].x = x0;      dst[0].y = y0;      dst[0].z = gz;
+			dst[1].u = u1 * tw; dst[1].v = v1 * th; dst[1].color = col;
+			dst[1].x = x1;      dst[1].y = y1;      dst[1].z = gz;
+			dst += 2;
+			outSprites++;
+		}
+		idx += chunk;
+		if(outSprites <= 0)
+			continue;
+		if(!haveListSpace())
+			return;
+		int32 nVerts = outSprites * 2;
+		GeVert2DT *v = (GeVert2DT*)allocFrameMemory((uint32)nVerts * sizeof(GeVert2DT));
+		if(v == nil)
+			return;
+		memcpy(v, sprite2dScratch, (uint32)nVerts * sizeof(GeVert2DT));
+		if(!prepared){
+			prepare2D();
+			if(natras){
+				// Clamp sprite border UVs in through-mode so GU_REPEAT textures never wrap edges.
+				if(ge.texWrapU != GU_CLAMP || ge.texWrapV != GU_CLAMP){
+					sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+					ge.texWrapU = -1;
+					ge.texWrapV = -1;
+				}
+				// GU_TRANSFORM_2D has no mip derivatives; pin bilinear level 0 if raster has mips.
+				if(natras->numLevels > 1){
+					sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+					ge.texFilter = -1;
+				}
+			}
+			prepared = true;
+		}
+		drawArray(GU_SPRITES, VTYPE_2DT, nVerts, nil, v);
+		drawCalls++;
+		geStats.d2Batches++;
+		geStats.d2Sprites += (uint32)outSprites;
+	}
+}
+
 void
 im2DRenderIndexedPrimitive(PrimitiveType primType,
 	void *vertices, int32 numVertices,
@@ -2180,6 +2334,7 @@ struct GeVert3D
 
 static GeVert3D *im3dVerts;
 static int32 im3dNumVerts;
+static bool im3dWorldIdent;
 
 void
 im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
@@ -2187,6 +2342,7 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 	flushIm2DBatch();
 	im3dVerts = nil;
 	im3dNumVerts = 0;
+	im3dWorldIdent = false;
 	if(numVertices <= 0 || !haveListSpace())
 		return;
 	GeVert3D *out = (GeVert3D*)allocFrameMemory(numVertices*sizeof(GeVert3D));
@@ -2210,6 +2366,7 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 		static Matrix ident;
 		ident.setIdentity();
 		setWorldMatrixCameraSpace(&ident);
+		im3dWorldIdent = true;
 	}
 	if((flags & im3d::VERTEXUV) == 0)
 		setRasterForDraw(nil);
@@ -2227,6 +2384,106 @@ prepare3DIm(void)
 	setFogState(1);
 }
 
+enum {
+	IM3D_CL_NEAR    = 1,
+	IM3D_CL_RIGHT   = 2,
+	IM3D_CL_LEFT    = 4,
+	IM3D_CL_TOP     = 8,
+	IM3D_CL_BOTTOM  = 16,
+	IM3D_CL_GUARD   = 31,
+	IM3D_CL_VRIGHT  = 32,
+	IM3D_CL_VLEFT   = 64,
+	IM3D_CL_VTOP    = 128,
+	IM3D_CL_VBOTTOM = 256,
+	IM3D_CL_INVIS   = IM3D_CL_NEAR | IM3D_CL_VRIGHT | IM3D_CL_VLEFT | IM3D_CL_VTOP | IM3D_CL_VBOTTOM
+};
+
+struct Im3DClipVert {
+	float32 vx, vy, vz;
+	float32 x, y, z;
+	float32 u, v;
+	uint8 r, g, b, a;
+};
+
+static uint16 s_im3dKeepIdx[1536];
+static GeVert3D s_im3dClipVerts[192];
+
+static inline uint32
+im3dOutcode(float32 vx, float32 vy, float32 vz, float32 nearZ, float32 gx, float32 gy, float32 visX, float32 visY)
+{
+	uint32 c = 0;
+	if(vz < nearZ) c |= IM3D_CL_NEAR;
+	float32 gzx = gx * vz, gzy = gy * vz;
+	if(vx > gzx) c |= IM3D_CL_RIGHT;
+	if(-vx > gzx) c |= IM3D_CL_LEFT;
+	if(vy > gzy) c |= IM3D_CL_TOP;
+	if(-vy > gzy) c |= IM3D_CL_BOTTOM;
+	float32 vzx = visX * vz, vzy = visY * vz;
+	if(vx > vzx) c |= IM3D_CL_VRIGHT;
+	if(-vx > vzx) c |= IM3D_CL_VLEFT;
+	if(vy > vzy) c |= IM3D_CL_VTOP;
+	if(-vy > vzy) c |= IM3D_CL_VBOTTOM;
+	return c;
+}
+
+static inline float32
+im3dPlaneDist(const Im3DClipVert *p, int plane, float32 nearZ, float32 gx, float32 gy)
+{
+	switch(plane){
+	case 0: return p->vz - nearZ;
+	case 1: return gx * p->vz - p->vx;
+	case 2: return gx * p->vz + p->vx;
+	case 3: return gy * p->vz - p->vy;
+	default: return gy * p->vz + p->vy;
+	}
+}
+
+static inline void
+im3dLerpVert(Im3DClipVert *o, const Im3DClipVert *a, const Im3DClipVert *b, float32 t)
+{
+	o->vx = a->vx + (b->vx - a->vx) * t;
+	o->vy = a->vy + (b->vy - a->vy) * t;
+	o->vz = a->vz + (b->vz - a->vz) * t;
+	o->x  = a->x  + (b->x  - a->x)  * t;
+	o->y  = a->y  + (b->y  - a->y)  * t;
+	o->z  = a->z  + (b->z  - a->z)  * t;
+	o->u  = a->u  + (b->u  - a->u)  * t;
+	o->v  = a->v  + (b->v  - a->v)  * t;
+	o->r  = (uint8)(a->r + ((int32)b->r - (int32)a->r) * t + 0.5f);
+	o->g  = (uint8)(a->g + ((int32)b->g - (int32)a->g) * t + 0.5f);
+	o->b  = (uint8)(a->b + ((int32)b->b - (int32)a->b) * t + 0.5f);
+	o->a  = (uint8)(a->a + ((int32)b->a - (int32)a->a) * t + 0.5f);
+}
+
+static void
+flushIm3dKeep(int32 &keepCount)
+{
+	if(keepCount <= 0)
+		return;
+	uint16 *idx = (uint16*)allocFrameMemory((uint32)keepCount * 2u);
+	if(idx != nil){
+		memcpy(idx, s_im3dKeepIdx, (uint32)keepCount * 2u);
+		drawArray(GU_TRIANGLES, VTYPE_3D | GU_INDEX_16BIT, keepCount, idx, im3dVerts);
+		drawCalls++;
+	}
+	keepCount = 0;
+}
+
+static void
+flushIm3dClip(int32 &clipCount)
+{
+	if(clipCount <= 0)
+		return;
+	uint32 bytes = (uint32)clipCount * (uint32)sizeof(GeVert3D);
+	GeVert3D *dst = (GeVert3D*)allocFrameMemory(bytes);
+	if(dst != nil){
+		memcpy(dst, s_im3dClipVerts, bytes);
+		drawArray(GU_TRIANGLES, VTYPE_3D, clipCount, nil, dst);
+		drawCalls++;
+	}
+	clipCount = 0;
+}
+
 void
 im3DRenderPrimitive(PrimitiveType primType)
 {
@@ -2240,8 +2497,128 @@ im3DRenderPrimitive(PrimitiveType primType)
 void
 im3DRenderIndexedPrimitive(PrimitiveType primType, void *indices, int32 numIndices)
 {
-	if(im3dVerts == nil || numIndices <= 0 || fxTest == 104)
+	if(im3dVerts == nil || indices == nil || numIndices <= 0 || fxTest == 104)
 		return;
+	const uint16 *inIdx = (const uint16*)indices;
+	if(clipEnabled && im3dWorldIdent && primType == PRIMTYPETRILIST && numIndices >= 3 &&
+	   engine->currentCamera != nil && camProj.x.x > 0.0f && camProj.y.y > 0.0f && camNearZ > 0.0f){
+		// Exact CPU near-plane & GE 12-bit guard-band clipping for large world-space
+		// Im3D triangles (water quads, boat wakes, sun reflection) so real PSP-2000
+		// hardware never drops triangles whose corners cross z < nearZ or +/-2048 px.
+		const float32 *v = (const float32*)&camView;
+		const float32 px = camProj.x.x;
+		const float32 py = camProj.y.y;
+		const float32 nearZ = camNearZ * 1.01f;
+		const float32 gx = 1800.0f / (240.0f * px);
+		const float32 gy = 1800.0f / (136.0f * py);
+		const float32 visX = 1.05f / px;
+		const float32 visY = 1.05f / py;
+
+		prepare3DIm();
+		int32 keepCount = 0;
+		int32 clipCount = 0;
+		int32 numTris = numIndices / 3;
+		for(int32 t = 0; t < numTris; t++){
+			uint16 i0 = inIdx[t * 3 + 0];
+			uint16 i1 = inIdx[t * 3 + 1];
+			uint16 i2 = inIdx[t * 3 + 2];
+			if(i0 >= im3dNumVerts || i1 >= im3dNumVerts || i2 >= im3dNumVerts)
+				continue;
+			const GeVert3D *g0 = &im3dVerts[i0];
+			const GeVert3D *g1 = &im3dVerts[i1];
+			const GeVert3D *g2 = &im3dVerts[i2];
+			float32 vx0 = g0->x * v[0] + g0->y * v[4] + g0->z * v[8];
+			float32 vy0 = g0->x * v[1] + g0->y * v[5] + g0->z * v[9];
+			float32 vz0 = g0->x * v[2] + g0->y * v[6] + g0->z * v[10];
+			float32 vx1 = g1->x * v[0] + g1->y * v[4] + g1->z * v[8];
+			float32 vy1 = g1->x * v[1] + g1->y * v[5] + g1->z * v[9];
+			float32 vz1 = g1->x * v[2] + g1->y * v[6] + g1->z * v[10];
+			float32 vx2 = g2->x * v[0] + g2->y * v[4] + g2->z * v[8];
+			float32 vy2 = g2->x * v[1] + g2->y * v[5] + g2->z * v[9];
+			float32 vz2 = g2->x * v[2] + g2->y * v[6] + g2->z * v[10];
+			uint32 c0 = im3dOutcode(vx0, vy0, vz0, nearZ, gx, gy, visX, visY);
+			uint32 c1 = im3dOutcode(vx1, vy1, vz1, nearZ, gx, gy, visX, visY);
+			uint32 c2 = im3dOutcode(vx2, vy2, vz2, nearZ, gx, gy, visX, visY);
+			if((c0 & c1 & c2) & IM3D_CL_INVIS)
+				continue;
+			uint32 codes = (c0 | c1 | c2) & IM3D_CL_GUARD;
+			if(codes == 0){
+				if(keepCount + 3 > (int32)(sizeof(s_im3dKeepIdx) / sizeof(s_im3dKeepIdx[0])))
+					flushIm3dKeep(keepCount);
+				s_im3dKeepIdx[keepCount++] = i0;
+				s_im3dKeepIdx[keepCount++] = i1;
+				s_im3dKeepIdx[keepCount++] = i2;
+				continue;
+			}
+			// Clip straddling triangle in 3D view space against the 5 guard-band planes
+			Im3DClipVert pool[24];
+			Im3DClipVert *bufA[10], *bufB[10];
+			Im3DClipVert **inP = bufA, **resP = bufB;
+			const GeVert3D *srcG[3] = { g0, g1, g2 };
+			const float32 svx[3] = { vx0, vx1, vx2 };
+			const float32 svy[3] = { vy0, vy1, vy2 };
+			const float32 svz[3] = { vz0, vz1, vz2 };
+			for(int k = 0; k < 3; k++){
+				Im3DClipVert *p = &pool[k];
+				const GeVert3D *g = srcG[k];
+				p->vx = svx[k]; p->vy = svy[k]; p->vz = svz[k];
+				p->x = g->x; p->y = g->y; p->z = g->z;
+				p->u = g->u; p->v = g->v;
+				p->r = (uint8)(g->color & 0xFFu);
+				p->g = (uint8)((g->color >> 8) & 0xFFu);
+				p->b = (uint8)((g->color >> 16) & 0xFFu);
+				p->a = (uint8)((g->color >> 24) & 0xFFu);
+				inP[k] = p;
+			}
+			int np = 3, n = 3;
+			for(int plane = 0; plane < 5 && n >= 3; plane++){
+				if(!(codes & (1u << plane)))
+					continue;
+				int m = 0;
+				float32 da = im3dPlaneDist(inP[0], plane, nearZ, gx, gy);
+				for(int k = 0; k < n; k++){
+					Im3DClipVert *a = inP[k];
+					Im3DClipVert *b = inP[k + 1 < n ? k + 1 : 0];
+					float32 db = im3dPlaneDist(b, plane, nearZ, gx, gy);
+					if(da >= 0.0f)
+						resP[m++] = a;
+					if((da >= 0.0f) != (db >= 0.0f) && np < 24 && m < 10){
+						float32 denom = da - db;
+						float32 frac = (denom != 0.0f) ? (da / denom) : 0.0f;
+						if(frac < 0.0f) frac = 0.0f;
+						else if(frac > 1.0f) frac = 1.0f;
+						Im3DClipVert *o = &pool[np++];
+						im3dLerpVert(o, a, b, frac);
+						resP[m++] = o;
+					}
+					if(m >= 10)
+						break;
+					da = db;
+				}
+				Im3DClipVert **tmp = inP; inP = resP; resP = tmp;
+				n = m;
+			}
+			if(n < 3)
+				continue;
+			for(int k = 1; k + 1 < n; k++){
+				if(clipCount + 3 > (int32)(sizeof(s_im3dClipVerts) / sizeof(s_im3dClipVerts[0])))
+					flushIm3dClip(clipCount);
+				const Im3DClipVert *tri[3] = { inP[0], inP[k], inP[k + 1] };
+				for(int c = 0; c < 3; c++){
+					GeVert3D *d = &s_im3dClipVerts[clipCount++];
+					d->u = tri[c]->u;
+					d->v = tri[c]->v;
+					d->color = (uint32)tri[c]->r | ((uint32)tri[c]->g << 8) | ((uint32)tri[c]->b << 16) | ((uint32)tri[c]->a << 24);
+					d->x = tri[c]->x;
+					d->y = tri[c]->y;
+					d->z = tri[c]->z;
+				}
+			}
+		}
+		flushIm3dKeep(keepCount);
+		flushIm3dClip(clipCount);
+		return;
+	}
 	uint16 *idx = (uint16*)allocFrameMemory(numIndices*2);
 	if(idx == nil)
 		return;
@@ -2256,6 +2633,7 @@ im3DEnd(void)
 {
 	im3dVerts = nil;
 	im3dNumVerts = 0;
+	im3dWorldIdent = false;
 }
 
 // used by the pipelines before a draw
@@ -2288,10 +2666,12 @@ struct BlurVert { uint16 u, v; int16 x, y, z; };
 // frame, dimmed. step() is called once per frame after the background was
 // drawn (it calls the utility's update, which draws the dialog into the
 // same buffer) and returns 0 when the dialog is gone.
+volatile int32 inSystemDialog;
 static uint32 __attribute__((aligned(64))) dialogList[2048];
 void
 utilityDialog(int32 (*step)(void))
 {
+	inSystemDialog = 1;
 	if(frameOpen){
 		// what the game had started of this frame isn't shown
 		sceGuFinish();
@@ -2355,6 +2735,13 @@ utilityDialog(int32 (*step)(void))
 	invalidateLightingCache();
 	matrixMode = -1;
 	curDepthBias = -1;
+	inSystemDialog = 0;
+}
+
+void
+resetMotionBlur(void)
+{
+	blurValid = false;
 }
 
 void
@@ -2420,7 +2807,7 @@ motionBlur(int32 alpha)
 #define BLOOM_REL (5*FB_SIZE)	// quarter-res 240x136 (stride 256, ~68 KB) eDRAM neon bloom buffer
 
 void
-neonBloom(int32 alpha)
+neonBloom(int32 alpha, uint8 thresh)
 {
 	flushIm2DBatch();
 	ensureFrame();
@@ -2447,8 +2834,9 @@ neonBloom(int32 alpha)
 		dsV[i*2+0] = { (uint16)sx0, 0, dx0, 0, 0 };
 		dsV[i*2+1] = { (uint16)sx1, SCR_HEIGHT, dx1, 136, 0 };
 	}
-	// Threshold floor (~58/255): clamps dark shadows/asphalt to 0 while keeping sunsets, neon & coronas bright
-	thV[0].color = thV[1].color = 0xFF3A3A3Au;
+	// Configurable luma subtraction floor: clamps dark shadows/asphalt to 0 while keeping neon & coronas bright
+	uint32 th = (uint32)thresh;
+	thV[0].color = thV[1].color = 0xFF000000u | th | (th << 8) | (th << 16);
 	thV[0].x = 0;   thV[0].y = 0;   thV[0].z = 0;
 	thV[1].x = 240; thV[1].y = 136; thV[1].z = 0;
 	for(int32 i = 0; i < usStrips; i++){
@@ -2506,6 +2894,7 @@ neonBloom(int32 alpha)
 
 	sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
 	forgetGeState();
+	geStats.texSw += 2;
 }
 
 void
@@ -2530,11 +2919,14 @@ setWaterWaveLayer(bool32 enable, float32 uOff, float32 vOff, float32 uScale, flo
 		sceGuSetMatrix(GU_TEXTURE, &m);
 		uint32 a = (uint32)glowAlpha;
 		waterWaveGlow = a | (a << 8) | (a << 16);
+		rsStateDirty = true;
 		ge.blend = -1;
 		ge.blendSrc = -1;
 	}else{
-		sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+		if((uintptr)gu_list->current + 32u < listEndAddr)
+			sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
 		waterWaveGlow = 0;
+		rsStateDirty = true;
 		ge.blend = -1;
 		ge.blendSrc = -1;
 	}
@@ -2651,6 +3043,17 @@ initGE(void)
 	matrixMode = -1;
 	frameOpen = false;
 	invalidateGeState();
+	// Pre-allocate long-lived render pools at boot so they sit packed at the
+	// bottom of the heap instead of creating mid-session fragmentation fenceposts.
+	if(bakePool == nil && bakeEnabled){
+		bakePool = (uint32*)memalign(64, BAKE_POOL_BYTES);
+		bakePoolWords = bakePool ? BAKE_POOL_BYTES/4 : 0;
+		if(bakePool == nil)
+			bakeEnabled = 0;
+	}
+	if(overlayBuf == nil)
+		overlayBuf = (uint32*)memalign(64, OVERLAY_MAX_WORDS*4);
+	initClipCache();
 	geInitialised = true;
 	resetRenderState();
 	return 1;

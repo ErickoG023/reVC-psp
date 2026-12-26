@@ -4,6 +4,7 @@
 #include "Frontend.h"
 #include "Camera.h"
 #include "CutsceneMgr.h"
+#include "Timer.h"
 
 float CDraw::ms_fAspectRatio = DEFAULT_ASPECT_RATIO;
 #ifdef ASPECT_RATIO_SCALE
@@ -103,8 +104,47 @@ CDraw::SetFOV(float fov)
 {
 #ifdef ASPECT_RATIO_SCALE
 #ifdef PSP
-	// Apply Hor+ FOV scaling in both gameplay and full-screen 16:9 cutscenes.
-	ms_fScaledFOV = ConvertFOV(fov);
+	// Keep authored horizontal FOV in cutscenes & widescreen shots (avoiding
+	// HOR+ 85.65° x 55.41° over-widening that exposes off-stage actors & edges),
+	// matching original reVC and FusionFix logic while preserving full HOR+ gameplay.
+	// Smoothly blend FOV transitions on non-cutscene widescreen toggles (payphones,
+	// scripted camera shots) so the view doesn't snap ~15.65° in a single frame.
+	static float s_wideBlend = 0.0f;
+	static uint32 s_lastFovFrame = 0xFFFFFFFFu;
+	if (CCutsceneMgr::IsRunning()) {
+		s_wideBlend = 1.0f;
+		s_lastFovFrame = CTimer::GetFrameCounter();
+		ms_fScaledFOV = fov;
+	} else {
+		float target = TheCamera.m_WideScreenOn ? 1.0f : 0.0f;
+		uint32 curFrame = CTimer::GetFrameCounter();
+		if (TheCamera.m_bJust_Switched) {
+			s_wideBlend = target;
+			s_lastFovFrame = curFrame;
+		} else if (curFrame != s_lastFovFrame) {
+			s_lastFovFrame = curFrame;
+			if (s_wideBlend != target) {
+				float step = CTimer::GetTimeStepInSeconds() * 3.5f;
+				if (step < 0.0f) step = 0.0f;
+				else if (step > 0.35f) step = 0.35f;
+				if (s_wideBlend < target) {
+					s_wideBlend += step;
+					if (s_wideBlend > target) s_wideBlend = target;
+				} else {
+					s_wideBlend -= step;
+					if (s_wideBlend < target) s_wideBlend = target;
+				}
+			}
+		}
+		if (s_wideBlend <= 0.0f)
+			ms_fScaledFOV = ConvertFOV(fov);
+		else if (s_wideBlend >= 1.0f)
+			ms_fScaledFOV = fov;
+		else {
+			float horPlus = ConvertFOV(fov);
+			ms_fScaledFOV = horPlus + (fov - horPlus) * s_wideBlend;
+		}
+	}
 #else
 	if (!CCutsceneMgr::IsRunning())
 		ms_fScaledFOV = ConvertFOV(fov);

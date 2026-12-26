@@ -56,10 +56,46 @@ extern float pspActivePedDist;	// live interpolated ambient ped cull radius [38,
 extern float pspDynFgLodScale;	// live foreground scale ratio (pspActiveFgDist / maxFgDist)
 extern float pspPropCullPx;	// dynamic projected screen-size prop cull threshold [4.5f, 7.0f] px
 extern signed char pspDynamicFogMenu;	// synced Graphics menu toggle (0=Off, 1=On)
-extern signed char pspFogPresetMenu;	// Graphics menu Fog Preset (0=LOW 200m, 1=MEDIUM 280m, 2=HIGH 360m, 3=DYNAMIC)
+extern signed char pspFogPresetMenu;	// Graphics menu Fog Preset (0=LOW, 1=MEDIUM, 2=HIGH, 3=DYNAMIC, 4=PS2, 5=PC)
 extern signed char pspFpsLimitMenu;	// Graphics menu FPS Limit (0=30 FPS, 1=20 FPS)
 extern signed char pspFpsCounterMenu;	// Graphics menu FPS Counter (0=OFF, 1=ON)
+extern signed char pspCarReflMenu;	// Graphics menu Car Reflections + Specular (0=OFF, 1=ON)
+extern signed char pspColourFilterMenu;	// Graphics menu PS2 Colour Filter (0=OFF, 1=VCS, 2=PS2)
+extern signed char pspTrailsMenu;	// Graphics menu PS2 Trails (0=OFF, 1=SPEED, 2=PS2)
+extern signed char pspLodLightsMenu;	// Graphics menu 2DFX LOD Lights (0=OFF, 1=ON)
+extern signed char pspEnhancedLightsMenu;	// Graphics menu Night Lights (0=OFF, 1=ON)
 void pspApplyFogPresetImmediate(int preset);
+void pspApplyCarReflectionsImmediate(int on);
+void pspApplyColourFilterImmediate(int mode);
+void pspApplyTrailsImmediate(int mode);
+void pspApplyLodLightsImmediate(int on);
+void pspApplyEnhancedLightsImmediate(int on);
+
+// Dedicated Quality-of-Life (QoL) toggles — all default to 0 (OFF / VANILLA / NORMAL)
+// Persisted in reVC.ini under [QoL]; zero cost when disabled.
+struct PspQoL {
+	signed char autoAim;     // 0=VANILLA, 1=IMPROVED (stickier lock-on & +30% range)
+	signed char aimSens;     // 0=NORMAL (1.0x), 1=LOW (0.65x), 2=HIGH (1.45x)
+	signed char keepWeapons; // 0=OFF, 1=ON (keep weapons on Wasted/Busted)
+	signed char quickCam;    // 0=OFF, 1=ON (quick L-tap recenter behind Tommy on foot)
+	signed char carCam;      // 0=VANILLA, 1=HIGHER (raised chase cam for traffic visibility)
+	signed char noCamShake;  // 0=OFF, 1=ON (disable explosion/speed camera jitter)
+	signed char bikeGrip;    // 0=OFF, 1=ON (no fall off bikes on minor bumps/ramming)
+	signed char autoFlip;    // 0=OFF, 1=ON (auto-right upside-down player car)
+	signed char autoSprint;  // 0=OFF, 1=ON (full analog push auto-sprints without X mashing)
+	signed char radarZoom;      // 0=VANILLA, 1=WIDE (wider minimap range)
+	signed char keepRadio;      // 0=OFF, 1=ON (remember last radio station across vehicles)
+	signed char thirdPersonAim; // 0=OFF, 1=ON (keep 3rd-person aim on rifles/RPG/heavy; Sniper & Camera kept 1st-person)
+	signed char moveHeavyWeap;  // 0=OFF, 1=ON (walk/strafe while firing heavy/2H weapons; Sniper excluded)
+};
+extern PspQoL pspQoL;
+void pspResetQoLDefaults(void);
+
+// Mission Selector (Approach C: session test lock, watchdog grace, 0-overhead tag)
+extern bool pspMissionSelectorUsed;
+extern char pspActiveMissionName[12];
+extern volatile unsigned int pspMissionLaunchGraceUntil;
+void pspLogMissionLaunch(int id, const char *scriptName, int barriersRemoved);
 
 void pspLoadTune(void);
 int pspStreamingBudget(void);	// bytes for streamed models
@@ -76,17 +112,39 @@ extern unsigned int pspProf[PSPPROF_SLOTS];
 unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()
 extern volatile int pspLastLap;	// the frame part that finished last (freeze watchdog)
-#define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); pspProf[n] += t_ - pspT_; pspT_ = t_; pspLastLap = (n); } while(0)
+extern volatile int pspPrevLap;	// frame part before pspLastLap
+#define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); pspProf[n] += t_ - pspT_; pspT_ = t_; pspPrevLap = pspLastLap; pspLastLap = (n); } while(0)
 
 // Compact 120-frame background breakdown logger -> psp_perf.log (zero heap allocs)
 struct PspPerfAccum
 {
 	unsigned int frames;
+	unsigned int ftSum, ftMin, ftMax, ftCount;
+	unsigned int ftH[4];	// frame time buckets: <35, 35-50, 50-67, >67 ms
 	unsigned int lTotal, lCpuRun;
 	unsigned int lWorld, lCars, lPeds, lCam, lAudio;
 	unsigned int lStream, lScript, lPart, lCorona;
+	unsigned int wAnim, wCtrl, wColl, wPeds, wVehs;
+	unsigned int vTotal;
 	unsigned int rTotal, rGeWait;
 	unsigned int rRoads, rBldg, rCut, rFade, rWater, rShad, rCorona, rFx, r2D;
+	unsigned int fxPre, fxPart, fxBlur;
+	unsigned int blDraws, blFallback, blPeds;
+	unsigned int mxW, mxR, mxSt, mxSc, mx2D;
+	unsigned int swUs, mmUs;
+	unsigned int visVeh;
+	unsigned int prtSpr, prtOth;
+	unsigned int ptLightsSum, dynPtLightsSum;
+	unsigned int pAI, pTh, cPass;
+	unsigned int rayLos, rayVert;
+	unsigned int stReads, stSectors;
 };
 extern PspPerfAccum pspPerfAccum;
 void pspPerfLogTick(void);
+
+struct PspAudioStats
+{
+	int decodeTid, mixTid;
+	unsigned int sfxUsed, sfxTotal, sfxHits, sfxMisses, sfxEvicts;
+};
+void pspGetAudioStats(PspAudioStats *out, bool reset);

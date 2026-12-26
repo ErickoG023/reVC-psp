@@ -581,9 +581,7 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 	#undef DRAW_GAME_VERSION_TEXT
 	#undef CAMERA_PICKUP
 	#define AUDIO_PSP		// audio/sampman_psp.cpp: software mixer + ME mp3 decoding
-	#ifdef PSP_LITE
-	#define ANIM_COMPRESSION	// PSP-1000: keep animations compressed, unpack the ones in use
-	#endif
+	#define ANIM_COMPRESSION	// PSP: keep animations compressed (int16), unpack active ones & keep cutscenes compressed in-place
 	#undef EXTERNAL_3D_SOUND	// the game computes volume/pan itself, like the PS2
 	#undef AUDIO_REVERB
 	#undef AUDIO_REFLECTIONS

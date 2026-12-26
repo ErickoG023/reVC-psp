@@ -118,12 +118,13 @@ destroyNativeData(void *object, int32, int32)
 static InstanceDataHeader*
 instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 {
+	(void)rwpipe;
 	InstanceDataHeader *header = rwNewT(InstanceDataHeader, 1, MEMDUR_EVENT | ID_GEOMETRY);
+	if(header == nil)
+		return nil;
 	memset(header, 0, sizeof(InstanceDataHeader));
 	header->tessJob = -1;
 	MeshHeader *meshh = geo->meshHeader;
-	if(setGeo)
-		geo->instData = header;
 	header->platform = PLATFORM_PSP;
 
 	header->serialNumber = meshh->serialNum;
@@ -131,13 +132,25 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 	header->primType = meshh->flags == MeshHeader::TRISTRIP ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
 	header->totalNumVertex = geo->numVertices;
 	header->totalNumIndex = meshh->totalIndices;
-	header->inst = rwNewT(InstanceData, header->numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
-	memset(header->inst, 0, header->numMeshes*sizeof(InstanceData));
+	if(header->numMeshes > 0){
+		header->inst = rwNewT(InstanceData, header->numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
+		if(header->inst == nil){
+			rwFree(header);
+			return nil;
+		}
+		memset(header->inst, 0, header->numMeshes*sizeof(InstanceData));
+	}
 
 	header->indexBuffer = (uint16*)malloc16(header->totalNumIndex*2 + 2);
+	if(header->indexBuffer == nil){
+		rwFree(header->inst);
+		rwFree(header);
+		return nil;
+	}
 	InstanceData *inst = header->inst;
 	Mesh *mesh = meshh->getMeshes();
 	uint32 offset = 0;
+	uint32 tris = 0;
 	for(uint32 i = 0; i < header->numMeshes; i++){
 		findMinVertAndNumVertices(mesh->indices, mesh->numIndices,
 		                          &inst->minVert, &inst->numVertices);
@@ -146,11 +159,17 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 		inst->vertexAlpha = 0;
 		inst->indexOffset = offset;
 		memcpy(header->indexBuffer + offset, mesh->indices, inst->numIndex*2);
+		tris += (header->primType == GU_TRIANGLE_STRIP) ?
+			(mesh->numIndices >= 3 ? mesh->numIndices - 2 : 0) :
+			(mesh->numIndices / 3);
 		offset += inst->numIndex;
 		mesh++;
 		inst++;
 	}
+	header->totalNumTris = tris;
 	sceKernelDcacheWritebackRange(header->indexBuffer, header->totalNumIndex*2);
+	if(setGeo)
+		geo->instData = header;
 	return header;
 }
 
@@ -159,12 +178,14 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 static void
 freeSourceData(Geometry *geo)
 {
+	MorphTarget *mt = rwNewT(MorphTarget, geo->numMorphTargets, MEMDUR_EVENT | ID_GEOMETRY);
+	if(mt == nil)
+		return;
 	rwFree(geo->triangles);
 	geo->triangles = nil;
 	geo->colors = nil;
 	for(int32 i = 0; i < 8; i++)
 		geo->texCoords[i] = nil;
-	MorphTarget *mt = rwNewT(MorphTarget, geo->numMorphTargets, MEMDUR_EVENT | ID_GEOMETRY);
 	for(int32 i = 0; i < geo->numMorphTargets; i++){
 		mt[i] = geo->morphTargets[i];
 		mt[i].vertices = nil;
@@ -394,7 +415,8 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 		return;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
 	if(geo->instData){
-		if(header->platform != PLATFORM_PSP || header->serialNumber != geo->meshHeader->serialNum)
+		if(header->platform != PLATFORM_PSP || header->serialNumber != geo->meshHeader->serialNum ||
+		   header->vertexBuffer == nil || header->indexBuffer == nil)
 			freeInstanceData(geo);
 	}
 	if(geo->instData == nil){
@@ -407,7 +429,14 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 		bool split = tessMaxEdge > 0.0f && (geo->flags & 0x40000000) &&
 		   pipe->instanceCB == defaultInstanceCB && geo->numMorphTargets == 1;
 		header = instanceMesh(rwpipe, geo);
+		if(header == nil)
+			return;
 		pipe->instanceCB(geo, header, 0);
+		if(header->vertexBuffer == nil || header->indexBuffer == nil ||
+		   (pipe->instanceCB == skinInstanceCB && header->numBatches > 0 && header->batches == nil)){
+			freeInstanceData(geo);
+			return;
+		}
 		if(split)
 			tessQueue(rwpipe, geo, header);
 		else{
@@ -812,6 +841,8 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 
 	// per mesh index ranges
 	uint32 *meshStart = rwNewT(uint32, meshh->numMeshes+1, MEMDUR_FUNCTION | ID_GEOMETRY);
+	if(meshStart == nil)
+		return nil;
 	mesh = meshh->getMeshes();
 	for(uint32 i = 0; i < meshh->numMeshes; i++, mesh++){
 		meshStart[i] = b.numIdx;
@@ -855,6 +886,13 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 		// original indices for normal drawing, the split triangles only
 		// close to the camera (they cost the GE a lot more)
 		header = instanceMesh(rwpipe, geo, false);
+		if(header == nil){
+			free16(tessIdx);
+			free16(tessVerts);
+			tessStats[3]++;
+			rwFree(meshStart);
+			return nil;
+		}
 		header->totalNumVertex = b.numVerts;
 		header->tessIndexBuffer = tessIdx;
 		memcpy(header->tessIndexBuffer, b.idx, b.numIdx*2);
@@ -1093,8 +1131,12 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 		header->stride = l.stride;
 		header->vertexType = l.vtype | GU_INDEX_16BIT;
 		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
+		if(header->vertexBuffer == nil)
+			return;
 	}
 	uint8 *verts = header->vertexBuffer;
+	if(verts == nil)
+		return;
 	for(uint32 i = 0; i < header->totalNumVertex; i++)
 		writeVertex(verts + i*l.stride, &l, geo, i);
 
@@ -1122,6 +1164,8 @@ static void
 chooseTess(Atomic *atomic, InstanceDataHeader *header)
 {
 	drawTess = 0;
+	if(clipEnabled)
+		return;
 	if(header->tessIndexBuffer == nil || engine->currentCamera == nil)
 		return;
 	Sphere *s = atomic->getWorldBoundingSphere();
@@ -1129,6 +1173,8 @@ chooseTess(Atomic *atomic, InstanceDataHeader *header)
 	float32 dx = s->center.x - cp->x, dy = s->center.y - cp->y, dz = s->center.z - cp->z;
 	float32 r = s->radius + tessNearDist;
 	drawTess = dx*dx + dy*dy + dz*dz < r*r;
+	if(drawTess)
+		geStats.tessAtomics++;
 }
 
 //
@@ -1165,6 +1211,20 @@ struct ClipVert { float32 x, y, z; uint16 stamp; uint16 code; };
 static ClipVert *clipCache;
 static uint32 clipCacheSize;
 #define CLIP_MAX_VERTS 16000
+#define CLIP_BOOT_VERTS 4096
+
+void
+initClipCache(void)
+{
+	if(clipCache == nil){
+		ClipVert *c = (ClipVert*)malloc(CLIP_BOOT_VERTS * sizeof(ClipVert));
+		if(c != nil){
+			memset(c, 0, CLIP_BOOT_VERTS * sizeof(ClipVert));
+			clipCache = c;
+			clipCacheSize = CLIP_BOOT_VERTS;
+		}
+	}
+}
 
 // bits 0-4: outside the near plane / the guard band (the GE would drop the
 // triangle), bits 5-8: outside the visible frustum (a triangle completely
@@ -1243,7 +1303,8 @@ clipSetup(Atomic *atomic)
 		return;
 	Geometry *geo = atomic->geometry;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
-	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS ||
+	if(header == nil || header->vertexBuffer == nil || header->indexBuffer == nil ||
+	   header->totalNumVertex > CLIP_MAX_VERTS ||
 	   (header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
 		return;
 	if(clipCacheSize < header->totalNumVertex){
@@ -1278,6 +1339,7 @@ clipSetup(Atomic *atomic)
 	clip.cellsOf = nil;
 	clip.active = true;
 	clipStats[1]++;
+	geStats.clipAtomics++;
 }
 
 static inline ClipVert*
@@ -1615,19 +1677,30 @@ bakeLookup(InstanceDataHeader *header, int32 lit, uint32 *key, unsigned int **re
 	bakeStats[4]++;
 	if(clip.active){
 		bakeStats[5]++;
+		geStats.bakeMisses++;
 		return 0;
 	}
-	if(!bakeAllowed || !bakeEnabled || drawTess)
+	if(!bakeAllowed || !bakeEnabled || drawTess){
+		geStats.bakeMisses++;
 		return 0;
+	}
 	*key = bakeKeyFor(header, lit);
 	for(int i = 0; i < 4; i++)
 		if(header->bake[i] && header->bakeEpoch[i] == bakeEpoch && header->bakeKey[i] == *key){
 			if(bakeReplay(header->bake[i], header->bakeTouchesLights[i])){
 				drawCalls += header->numMeshes;
+				geStats.bakeHits++;
+				geStats.draws += header->numMeshes;
+				geStats.verts += header->totalNumIndex;
+				geStats.tris += header->totalNumTris;
+				geStats.texSw += header->bakeTexSw[i];
+				geStats.texUp += header->bakeTexUp[i];
 				return 1;
 			}
+			geStats.bakeMisses++;
 			return 0;
 		}
+	geStats.bakeMisses++;
 	if(header->bakeRecEpoch != bakeEpoch){
 		header->bakeRecEpoch = bakeEpoch;
 		header->bakeRecords = 0;
@@ -1659,15 +1732,19 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 	header->bakeKey[slot] = key;
 	header->bakeEpoch[slot] = bakeEpoch;
 	header->bakeTouchesLights[slot] = touchesLights;
+	header->bakeTexSw[slot] = (uint16)bakeRecTexSw;
+	header->bakeTexUp[slot] = (uint16)bakeRecTexUp;
 	header->bakeRecords++;
 }
+
+Atomic::RenderCB altDefaultRenderCB;
 
 void
 renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess)
 {
 	if(atomic == nil)
 		return;
-	if(atomic->renderCB != Atomic::defaultRenderCB){
+	if(atomic->renderCB != Atomic::defaultRenderCB && atomic->renderCB != altDefaultRenderCB){
 		atomic->render();
 		return;
 	}
@@ -1677,6 +1754,8 @@ renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess)
 		return;
 	}
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
+	if(header->vertexBuffer == nil || header->indexBuffer == nil)
+		return;
 	if(atomic->pipeline != nil &&
 	   (atomic->pipeline->pluginID != 0 &&
 	    !(atomic->pipeline->pluginID == ID_MATFX && (!envMapEnabled || !header->hasEnvMap)))){
@@ -1718,6 +1797,8 @@ renderStaticLodAtomic(Atomic *atomic)
 void
 defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
+	if(header == nil || header->vertexBuffer == nil || header->indexBuffer == nil)
+		return;
 	uint32 flags = atomic->geometry->flags;
 	setWorldMatrix(atomic->getFrame()->getLTM());
 	int32 lit = setupLights(atomic);
@@ -1758,6 +1839,7 @@ static RawMatrix normal2texcoord = {
 
 static uint32 envCamInvSerial;
 static RawMatrix envCamInvMat;
+float32 envMapMaxDistSq = 24.0f * 24.0f;
 
 static void
 renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, MatFX::Env *env)
@@ -1765,12 +1847,12 @@ renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, Ma
 	if(!envMapEnabled || env->tex == nil || env->coefficient <= 0.0f ||
 	   !(atomic->geometry->flags & Geometry::NORMALS))
 		return;
-	// Skip 2nd reflection pass on distant vehicles (> 38 m) where _vlo renders anyway
+	// Skip 2nd reflection pass on distant vehicles (24 m in heavy scenes/MEDIUM, 38 m otherwise)
 	Sphere *bs = atomic->getWorldBoundingSphere();
 	float32 dx = bs->center.x - camWorldPos.x;
 	float32 dy = bs->center.y - camWorldPos.y;
 	float32 dz = bs->center.z - camWorldPos.z;
-	if(dx*dx + dy*dy + dz*dz > 38.0f * 38.0f)
+	if(dx*dx + dy*dy + dz*dz > envMapMaxDistSq)
 		return;
 	Frame *frame = env->frame;
 	RawMatrix inv;
@@ -1829,6 +1911,7 @@ renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, Ma
 	}
 	drawIndexed(header, inst, vtype);
 	drawCalls++;
+	geStats.envDraws++;
 	sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
 	// sceGuColor changed the material colour, make the next mesh resend it
 	invalidateLightingCache();
@@ -1841,6 +1924,8 @@ renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, Ma
 static void
 matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
+	if(header == nil || header->vertexBuffer == nil || header->indexBuffer == nil)
+		return;
 	uint32 flags = atomic->geometry->flags;
 	setWorldMatrix(atomic->getFrame()->getLTM());
 	int32 lit = setupLights(atomic);
@@ -1848,7 +1933,7 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	clipSetup(atomic);
 	// Enable hardware specular clearcoat exclusively on lit vehicle/MatFX envmap bodies
 	bool doEnv = envMapEnabled && header->hasEnvMap;
-	bool doSpec = lit && header->hasEnvMap && (flags & Geometry::NORMALS) != 0;
+	bool doSpec = envMapEnabled && lit && header->hasEnvMap && (flags & Geometry::NORMALS) != 0;
 	uint32 key = 0;
 	unsigned int *rec = nil;
 	if(!doEnv && !doSpec && bakeLookup(header, lit, &key, &rec)){
@@ -1944,219 +2029,412 @@ vertexBones(Skin *skin, int32 v, uint8 *bones)
 	return n;
 }
 
+static inline int32
+popcount32(uint32 x)
+{
+	x -= (x >> 1) & 0x55555555u;
+	x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+	x = (x + (x >> 4)) & 0x0F0F0F0Fu;
+	return (int32)((x * 0x01010101u) >> 24);
+}
+
+static inline int32
+popcount128(const uint32 m[4])
+{
+	return popcount32(m[0]) + popcount32(m[1]) + popcount32(m[2]) + popcount32(m[3]);
+}
+
+static inline int32
+popcountAnd128(const uint32 a[4], const uint32 b[4])
+{
+	return popcount32(a[0] & b[0]) + popcount32(a[1] & b[1]) +
+	       popcount32(a[2] & b[2]) + popcount32(a[3] & b[3]);
+}
+
+static inline int32
+popcountDiff128(const uint32 a[4], const uint32 b[4])
+{
+	return popcount32(a[0] & ~b[0]) + popcount32(a[1] & ~b[1]) +
+	       popcount32(a[2] & ~b[2]) + popcount32(a[3] & ~b[3]);
+}
+
+// Reorder triangles greedily by bone-set affinity into <= 8-bone batches so
+// skinned peds drop from ~25-34 draw calls down to ~3-6 draw calls (and far
+// fewer duplicated vertices). Deterministic across Pass 0 and Pass 1.
+static void
+clusterSkinTriangles(Skin *skin, uint16 *tris, uint32 ntri, const uint8 prevBones[8])
+{
+	uint32 nT = ntri / 3;
+	if(nT <= 1 || nT > 4096 || skin->numBones > 128)
+		return;
+	uint32 *triMask = rwNewT(uint32, nT * 4, MEMDUR_FUNCTION | ID_GEOMETRY);
+	uint8 *triUsed = rwNewT(uint8, nT, MEMDUR_FUNCTION | ID_GEOMETRY);
+	uint16 *outTris = rwNewT(uint16, ntri + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
+	if(triMask == nil || triUsed == nil || outTris == nil){
+		rwFree(triMask);
+		rwFree(triUsed);
+		rwFree(outTris);
+		return;
+	}
+	memset(triMask, 0, nT * 4 * sizeof(uint32));
+	memset(triUsed, 0, nT);
+
+	for(uint32 t = 0; t < nT; t++){
+		uint32 *m = &triMask[t * 4];
+		int32 cnt = 0;
+		for(int32 k = 0; k < 3; k++){
+			uint8 vb[4];
+			int32 nvb = vertexBones(skin, tris[t * 3 + k], vb);
+			for(int32 j = 0; j < nvb; j++){
+				uint8 b = vb[j];
+				if(b >= 128) continue;
+				uint32 bit = 1u << (b & 31);
+				if((m[b >> 5] & bit) == 0 && cnt < 8){
+					m[b >> 5] |= bit;
+					cnt++;
+				}
+			}
+		}
+	}
+
+	uint32 prevMask[4] = { 0, 0, 0, 0 };
+	for(int32 q = 0; q < 8; q++){
+		uint8 b = prevBones[q];
+		if(b < 128)
+			prevMask[b >> 5] |= 1u << (b & 31);
+	}
+
+	uint32 rem = nT, outPos = 0;
+	while(rem > 0){
+		// Seed: unassigned triangle sharing the most bones with the previous batch;
+		// tie-break by smallest bone count to leave maximum packing headroom.
+		int32 seed = -1, bestOv = -1, bestCnt = 99;
+		for(uint32 t = 0; t < nT; t++){
+			if(triUsed[t]) continue;
+			const uint32 *m = &triMask[t * 4];
+			int32 ov = popcountAnd128(m, prevMask);
+			int32 cnt = popcount128(m);
+			if(ov > bestOv || (ov == bestOv && cnt < bestCnt)){
+				bestOv = ov;
+				bestCnt = cnt;
+				seed = (int32)t;
+			}
+		}
+		if(seed < 0)
+			break;
+		uint32 batchMask[4];
+		for(int w = 0; w < 4; w++) batchMask[w] = triMask[seed * 4 + w];
+		int32 batchCnt = bestCnt;
+		triUsed[seed] = 1;
+		rem--;
+		outTris[outPos++] = tris[seed * 3 + 0];
+		outTris[outPos++] = tris[seed * 3 + 1];
+		outTris[outPos++] = tris[seed * 3 + 2];
+
+		// Repeatedly absorb zero-new-bone triangles first, then fewest-new-bone triangles.
+		while(rem > 0){
+			bool addedZero = false;
+			int32 bestT = -1, bestAdd = 99;
+			for(uint32 t = 0; t < nT; t++){
+				if(triUsed[t]) continue;
+				int32 add = popcountDiff128(&triMask[t * 4], batchMask);
+				if(add == 0){
+					triUsed[t] = 1;
+					rem--;
+					outTris[outPos++] = tris[t * 3 + 0];
+					outTris[outPos++] = tris[t * 3 + 1];
+					outTris[outPos++] = tris[t * 3 + 2];
+					addedZero = true;
+				}else if(batchCnt + add <= 8 && add < bestAdd){
+					bestAdd = add;
+					bestT = (int32)t;
+				}
+			}
+			if(addedZero)
+				continue;
+			if(bestT < 0)
+				break;
+			const uint32 *m = &triMask[bestT * 4];
+			for(int w = 0; w < 4; w++) batchMask[w] |= m[w];
+			batchCnt += bestAdd;
+			triUsed[bestT] = 1;
+			rem--;
+			outTris[outPos++] = tris[bestT * 3 + 0];
+			outTris[outPos++] = tris[bestT * 3 + 1];
+			outTris[outPos++] = tris[bestT * 3 + 2];
+		}
+
+		for(int w = 0; w < 4; w++) prevMask[w] = batchMask[w];
+	}
+
+	if(outPos == ntri)
+		memcpy(tris, outTris, ntri * sizeof(uint16));
+	rwFree(triMask);
+	rwFree(triUsed);
+	rwFree(outTris);
+}
+
 void
 skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
-	Skin *skin = Skin::get(geo);
-	VertLayout l;
-	makeLayout(&l, geo, 8);
-	MeshHeader *meshh = geo->meshHeader;
-	bool strip = meshh->flags == MeshHeader::TRISTRIP;
-
 	if(reinstance){
 		// rebuilding the batches is expensive; skinned geometry is never locked in practice
 		return;
 	}
+	Skin *skin = Skin::get(geo);
+	MeshHeader *meshh = geo->meshHeader;
+	if(skin == nil || meshh == nil || geo->numVertices <= 0)
+		return;
 
-	// worst case: every triangle gets its own vertices
-	uint32 maxTriIdx = 0;
+	VertLayout l;
+	makeLayout(&l, geo, 8);
+	bool strip = meshh->flags == MeshHeader::TRISTRIP;
+
+	// Size tris scratch to the single largest mesh instead of summing all meshes.
+	uint32 maxMeshTriIdx = 0;
 	Mesh *mesh = meshh->getMeshes();
-	for(uint32 i = 0; i < meshh->numMeshes; i++)
-		maxTriIdx += strip ? (mesh[i].numIndices > 2 ? (mesh[i].numIndices-2)*3 : 0) : mesh[i].numIndices;
+	for(uint32 i = 0; i < meshh->numMeshes; i++){
+		uint32 mTri = strip ? (mesh[i].numIndices > 2 ? (mesh[i].numIndices-2)*3 : 0) : mesh[i].numIndices;
+		if(mTri > maxMeshTriIdx)
+			maxMeshTriIdx = mTri;
+	}
+	if(maxMeshTriIdx == 0)
+		return;
 
-	uint16 *tris = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint16 *outIdx = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint8 *outVerts = rwNewT(uint8, (maxTriIdx + 3)*l.stride, MEMDUR_FUNCTION | ID_GEOMETRY);
+	// Only two tiny transient buffers (~10-30 KB total vs ~580 KB worst-case before):
+	// Pass 0 counts exact numBatches / numOutVerts / numOutIdx using identical split rules;
+	// Pass 1 emits directly into the exact-sized final buffers with zero intermediate copy.
+	uint16 *tris = rwNewT(uint16, maxMeshTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
 	int32 *remap = rwNewT(int32, geo->numVertices, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 maxBatches = maxTriIdx/3 + header->numMeshes + 1;
-	SkinBatch *batches = rwNewT(SkinBatch, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexStart = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexCount = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
+	if(tris == nil || remap == nil){
+		rwFree(tris);
+		rwFree(remap);
+		return;
+	}
 
-	uint32 numBatches = 0;
-	uint32 numOutVerts = 0;
-	uint32 numOutIdx = 0;
+	uint16 *finalIdx = nil;
+	uint8 *finalVerts = nil;
+	SkinBatch *finalBatches = nil;
+	uint32 finalNumBatches = 0;
+	uint32 finalNumVerts = 0;
+	uint32 finalNumIdx = 0;
 
-	uint8 prevBones[8];	// slots of the previous batch (across meshes)
-	memset(prevBones, 0xFF, 8);
-	InstanceData *inst = header->inst;
-	for(uint32 mi = 0; mi < meshh->numMeshes; mi++, inst++){
-		uint32 ntri = meshTriangles(&mesh[mi], strip, tris);
-		inst->firstBatch = numBatches;
-		inst->numBatches = 0;
-		inst->vertexAlpha = 0;
-
-		SkinBatch *b = nil;
-		uint32 batchFirstVert = 0;
-		int32 batchUsed = 0;
-		for(uint32 t = 0; t < ntri; t += 3){
-			// bones this triangle needs
-			uint8 tb[12];
-			int32 ntb = 0;
-			for(int32 k = 0; k < 3; k++){
-				uint8 vb[4];
-				int32 nvb = vertexBones(skin, tris[t+k], vb);
-				for(int32 j = 0; j < nvb; j++){
-					int32 m;
-					for(m = 0; m < ntb; m++)
-						if(tb[m] == vb[j]) break;
-					if(m == ntb) tb[ntb++] = vb[j];
-				}
+	for(int pass = 0; pass < 2; pass++){
+		if(pass == 1){
+			if(finalNumIdx == 0 || finalNumVerts == 0){
+				rwFree(tris);
+				rwFree(remap);
+				return;
 			}
-			if(ntb > 8) ntb = 8;	// pathological, extra influences get dropped below
+			// Drop the unsplit index buffer from instanceMesh() before allocating exact final buffers.
+			free16(header->indexBuffer);
+			header->indexBuffer = nil;
 
-			// does it fit the current batch?
-			// Bones keep the GE slot they had in the previous batch where
-			// possible, so the renderer doesn't upload them again
-			// (unused slots hold 0xFF, which the renderer skips).
-			bool fits = false;
-			if(b){
-				int32 need = 0;
+			finalIdx = (uint16*)malloc16(finalNumIdx*2 + 2);
+			finalVerts = (uint8*)malloc16(finalNumVerts*l.stride + 16);
+			finalBatches = rwNewT(SkinBatch, finalNumBatches ? finalNumBatches : 1, MEMDUR_EVENT | ID_GEOMETRY);
+			if(finalIdx == nil || finalVerts == nil || finalBatches == nil){
+				free16(finalIdx);
+				free16(finalVerts);
+				rwFree(finalBatches);
+				rwFree(tris);
+				rwFree(remap);
+				header->vertexBuffer = nil;
+				header->indexBuffer = nil;
+				header->batches = nil;
+				header->numBatches = 0;
+				return;
+			}
+		}
+
+		uint32 numBatches = 0;
+		uint32 numOutVerts = 0;
+		uint32 numOutIdx = 0;
+
+		uint8 prevBones[8];	// slots of the previous batch (across meshes)
+		memset(prevBones, 0xFF, 8);
+		InstanceData *inst = header->inst;
+		for(uint32 mi = 0; mi < meshh->numMeshes; mi++, inst++){
+			uint32 ntri = meshTriangles(&mesh[mi], strip, tris);
+			clusterSkinTriangles(skin, tris, ntri, prevBones);
+			if(pass == 1){
+				inst->firstBatch = numBatches;
+				inst->numBatches = 0;
+				inst->indexOffset = numOutIdx;
+				inst->numIndex = 0;
+				inst->vertexAlpha = 0;
+			}
+
+			SkinBatch curBatch;
+			bool hasBatch = false;
+			uint32 batchFirstVert = 0;
+			int32 batchUsed = 0;
+			for(uint32 t = 0; t < ntri; t += 3){
+				// bones this triangle needs
+				uint8 tb[12];
+				int32 ntb = 0;
+				for(int32 k = 0; k < 3; k++){
+					uint8 vb[4];
+					int32 nvb = vertexBones(skin, tris[t+k], vb);
+					for(int32 j = 0; j < nvb; j++){
+						int32 m;
+						for(m = 0; m < ntb; m++)
+							if(tb[m] == vb[j]) break;
+						if(m == ntb) tb[ntb++] = vb[j];
+					}
+				}
+				if(ntb > 8) ntb = 8;	// pathological, extra influences get dropped below
+
+				// does it fit the current batch?
+				// Bones keep the GE slot they had in the previous batch where
+				// possible, so the renderer doesn't upload them again
+				// (unused slots hold 0xFF, which the renderer skips).
+				bool fits = false;
+				if(hasBatch){
+					int32 need = 0;
+					for(int32 j = 0; j < ntb; j++){
+						uint32 m;
+						for(m = 0; m < 8; m++)
+							if(curBatch.bones[m] == tb[j]) break;
+						if(m == 8) need++;
+					}
+					fits = batchUsed + need <= 8;
+				}
+				if(!fits){
+					if(hasBatch){
+						if(pass == 1)
+							finalBatches[numBatches-1] = curBatch;
+						memcpy(prevBones, curBatch.bones, 8);
+					}
+					memset(&curBatch, 0, sizeof(SkinBatch));
+					memset(curBatch.bones, 0xFF, 8);
+					curBatch.vertexOffset = numOutVerts*l.stride;
+					hasBatch = true;
+					batchUsed = 0;
+					batchFirstVert = numOutVerts;
+					numBatches++;
+					if(pass == 1)
+						inst->numBatches++;
+					for(int32 v = 0; v < geo->numVertices; v++)
+						remap[v] = -1;
+				}
 				for(int32 j = 0; j < ntb; j++){
 					uint32 m;
 					for(m = 0; m < 8; m++)
-						if(b->bones[m] == tb[j]) break;
-					if(m == 8) need++;
+						if(curBatch.bones[m] == tb[j]) break;
+					if(m < 8 || batchUsed >= 8)
+						continue;
+					// the slot it had before, else a free slot whose old bone
+					// isn't wanted here, else any free slot
+					int32 slot = -1;
+					for(int32 q = 0; q < 8; q++)
+						if(prevBones[q] == tb[j] && curBatch.bones[q] == 0xFF){ slot = q; break; }
+					if(slot < 0)
+						for(int32 q = 0; q < 8; q++)
+							if(curBatch.bones[q] == 0xFF && prevBones[q] == 0xFF){ slot = q; break; }
+					if(slot < 0)
+						for(int32 q = 0; q < 8; q++){
+							if(curBatch.bones[q] != 0xFF) continue;
+							bool wanted = false;
+							for(int32 r = 0; r < ntb; r++)
+								if(prevBones[q] == tb[r]) wanted = true;
+							if(!wanted){ slot = q; break; }
+						}
+					if(slot < 0)
+						for(int32 q = 0; q < 8; q++)
+							if(curBatch.bones[q] == 0xFF){ slot = q; break; }
+					if(slot < 0)
+						continue;
+					curBatch.bones[slot] = tb[j];
+					batchUsed++;
+					if((uint32)slot + 1 > curBatch.numBones)
+						curBatch.numBones = slot + 1;
 				}
-				fits = batchUsed + need <= 8;
-			}
-			if(!fits){
-				if(b)
-					memcpy(prevBones, b->bones, 8);
-				b = &batches[numBatches];
-				batchIndexStart[numBatches] = numOutIdx;
-				batchIndexCount[numBatches] = 0;
-				numBatches++;
-				inst->numBatches++;
-				memset(b, 0, sizeof(SkinBatch));
-				memset(b->bones, 0xFF, 8);
-				batchUsed = 0;
-				b->vertexOffset = numOutVerts*l.stride;
-				batchFirstVert = numOutVerts;
-				for(int32 v = 0; v < geo->numVertices; v++)
-					remap[v] = -1;
-			}
-			for(int32 j = 0; j < ntb; j++){
-				uint32 m;
-				for(m = 0; m < 8; m++)
-					if(b->bones[m] == tb[j]) break;
-				if(m < 8 || batchUsed >= 8)
-					continue;
-				// the slot it had before, else a free slot whose old bone
-				// isn't wanted here, else any free slot
-				int32 slot = -1;
-				for(int32 q = 0; q < 8; q++)
-					if(prevBones[q] == tb[j] && b->bones[q] == 0xFF){ slot = q; break; }
-				if(slot < 0)
-					for(int32 q = 0; q < 8; q++)
-						if(b->bones[q] == 0xFF && prevBones[q] == 0xFF){ slot = q; break; }
-				if(slot < 0)
-					for(int32 q = 0; q < 8; q++){
-						if(b->bones[q] != 0xFF) continue;
-						bool wanted = false;
-						for(int32 r = 0; r < ntb; r++)
-							if(prevBones[q] == tb[r]) wanted = true;
-						if(!wanted){ slot = q; break; }
-					}
-				if(slot < 0)
-					for(int32 q = 0; q < 8; q++)
-						if(b->bones[q] == 0xFF){ slot = q; break; }
-				b->bones[slot] = tb[j];
-				batchUsed++;
-				if((uint32)slot + 1 > b->numBones)
-					b->numBones = slot + 1;
-			}
-			// emit vertices
-			for(int32 k = 0; k < 3; k++){
-				int32 v = tris[t+k];
-				if(remap[v] < 0){
-					uint8 *dst = outVerts + numOutVerts*l.stride;
-					memset(dst, 0, l.stride);
-					writeVertex(dst, &l, geo, v);
-					// weights into batch slots, 0x80 = 1.0
-					float wsum = 0.0f;
-					float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-					for(int32 q = 0; q < 4; q++){
-						float w = skin->weights[v*4+q];
-						if(w <= 0.0f) continue;
-						uint8 bone = skin->indices[v*4+q];
-						for(uint32 m = 0; m < b->numBones; m++)
-							if(b->bones[m] == bone){
-								w8[m] += w;
-								wsum += w;
-								break;
+				// emit vertices
+				for(int32 k = 0; k < 3; k++){
+					int32 v = tris[t+k];
+					if(remap[v] < 0){
+						if(pass == 1){
+							uint8 *dst = finalVerts + numOutVerts*l.stride;
+							memset(dst, 0, l.stride);
+							writeVertex(dst, &l, geo, v);
+							// weights into batch slots, 0x80 = 1.0
+							float wsum = 0.0f;
+							float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+							for(int32 q = 0; q < 4; q++){
+								float w = skin->weights[v*4+q];
+								if(w <= 0.0f) continue;
+								uint8 bone = skin->indices[v*4+q];
+								for(uint32 m = 0; m < curBatch.numBones; m++)
+									if(curBatch.bones[m] == bone){
+										w8[m] += w;
+										wsum += w;
+										break;
+									}
 							}
+							if(wsum <= 0.0f){
+								// no influence in this batch: all on the first used slot
+								int32 q0 = 0;
+								while(q0 < 7 && curBatch.bones[q0] == 0xFF) q0++;
+								w8[q0] = 1.0f; wsum = 1.0f;
+							}
+							int32 total = 0;
+							for(int32 q = 0; q < 8; q++){
+								int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
+								dst[l.offWeights+q] = iw;
+								total += iw;
+							}
+							// fix rounding so the weights add up to exactly 1
+							if(total != 128){
+								int32 best = 0;
+								for(int32 q = 1; q < 8; q++)
+									if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
+								dst[l.offWeights+best] += 128 - total;
+							}
+							if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
+								inst->vertexAlpha = 1;
+						}
+						remap[v] = (int32)(numOutVerts - batchFirstVert);
+						numOutVerts++;
 					}
-					if(wsum <= 0.0f){
-						// no influence in this batch: all on the first used slot
-						int32 q0 = 0;
-						while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
-						w8[q0] = 1.0f; wsum = 1.0f;
+					if(pass == 1){
+						finalIdx[numOutIdx] = (uint16)remap[v];
+						inst->numIndex++;
 					}
-					int32 total = 0;
-					for(int32 q = 0; q < 8; q++){
-						int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
-						dst[l.offWeights+q] = iw;
-						total += iw;
-					}
-					// fix rounding so the weights add up to exactly 1
-					if(total != 128){
-						int32 best = 0;
-						for(int32 q = 1; q < 8; q++)
-							if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
-						dst[l.offWeights+best] += 128 - total;
-					}
-					if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
-						inst->vertexAlpha = 1;
-					remap[v] = numOutVerts - batchFirstVert;
-					numOutVerts++;
-					b->numVertices++;
+					numOutIdx++;
+					// reuse numVertices of the batch as index count, vertexOffset stays
+					curBatch.numVertices++;
 				}
-				outIdx[numOutIdx++] = remap[v];
-				batchIndexCount[numBatches-1]++;
+			}
+			if(hasBatch){
+				if(pass == 1)
+					finalBatches[numBatches-1] = curBatch;
+				memcpy(prevBones, curBatch.bones, 8);
 			}
 		}
-		if(b)
-			memcpy(prevBones, b->bones, 8);
+
+		if(pass == 0){
+			finalNumBatches = numBatches;
+			finalNumVerts = numOutVerts;
+			finalNumIdx = numOutIdx;
+		}
 	}
 
 	// final buffers
 	header->stride = l.stride;
 	header->vertexType = l.vtype | GU_INDEX_16BIT;
 	header->primType = GU_TRIANGLES;
-	free16(header->indexBuffer);
-	header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
-	memcpy(header->indexBuffer, outIdx, numOutIdx*2);
-	header->vertexBuffer = (uint8*)malloc16(numOutVerts*l.stride + 16);
-	memcpy(header->vertexBuffer, outVerts, numOutVerts*l.stride);
-	header->batches = rwNewT(SkinBatch, numBatches ? numBatches : 1, MEMDUR_EVENT | ID_GEOMETRY);
-	for(uint32 i = 0; i < numBatches; i++){
-		header->batches[i] = batches[i];
-		// reuse numVertices of the batch as index count, vertexOffset stays
-		header->batches[i].numVertices = batchIndexCount[i];
-		// store the index start in the high part: keep separate array instead
-	}
-	header->numBatches = numBatches;
-	// index start of each batch, stored after the batches
-	inst = header->inst;
-	for(uint32 mi = 0; mi < header->numMeshes; mi++, inst++){
-		inst->indexOffset = inst->numBatches ? batchIndexStart[inst->firstBatch] : 0;
-		inst->numIndex = 0;
-		for(uint32 bi = 0; bi < inst->numBatches; bi++)
-			inst->numIndex += batchIndexCount[inst->firstBatch+bi];
-	}
-	header->totalNumIndex = numOutIdx;
-	header->totalNumVertex = numOutVerts;
-	sceKernelDcacheWritebackRange(header->vertexBuffer, numOutVerts*l.stride);
-	sceKernelDcacheWritebackRange(header->indexBuffer, numOutIdx*2);
+	header->indexBuffer = finalIdx;
+	header->vertexBuffer = finalVerts;
+	header->batches = finalBatches;
+	header->numBatches = finalNumBatches;
+	header->totalNumIndex = finalNumIdx;
+	header->totalNumVertex = finalNumVerts;
+	sceKernelDcacheWritebackRange(header->vertexBuffer, finalNumVerts*l.stride);
+	sceKernelDcacheWritebackRange(header->indexBuffer, finalNumIdx*2);
 
 	rwFree(tris);
-	rwFree(outIdx);
-	rwFree(outVerts);
 	rwFree(remap);
-	rwFree(batches);
-	rwFree(batchIndexStart);
-	rwFree(batchIndexCount);
 }
 
 static Matrix __attribute__((aligned(16))) skinMatrices[256];
@@ -2302,6 +2580,10 @@ toGeMatrix(ScePspFMatrix4 *out, const Matrix *m)
 void
 skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
+	if(header == nil || header->vertexBuffer == nil || header->indexBuffer == nil ||
+	   (header->numBatches > 0 && header->batches == nil))
+		return;
+	geStats.skinAtomics++;
 	Geometry *geo = atomic->geometry;
 	uint32 flags = geo->flags;
 	Skin *skin = Skin::get(geo);
@@ -2335,14 +2617,16 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 			SkinBatch *b = &header->batches[inst->firstBatch + bi];
 			for(uint32 s = 0; s < b->numBones && s < 8; s++){
 				int32 bone = b->bones[s];
-				if(bone >= skin->numBones || slotBone[s] == bone)
+				if(bone == 0xFF || bone >= skin->numBones || slotBone[s] == bone)
 					continue;
 				setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
+				geStats.skinBones++;
 			}
 			drawArray(GU_TRIANGLES, header->vertexType, b->numVertices,
 				header->indexBuffer + idxOff, header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
+			geStats.skinBatches++;
 			idxOff += b->numVertices;
 		}
 	}
@@ -2423,6 +2707,8 @@ void initSkin(void) { }
 void initMatFX(void) { }
 bool32 isAtomicCutoutSafe(Atomic *) { return 0; }
 void renderStaticWorldAtomic(Atomic *, bool32) { }
+void initClipCache(void) { }
+float32 envMapMaxDistSq = 24.0f * 24.0f;
 
 #endif
 

@@ -371,8 +371,9 @@ rasterUnlock(Raster *raster, int32 level)
 			memcpy(dst, tmp, dstStride*hh);
 		rwFree(tmp);
 		writebackRange(dst, dstStride*hh);
-#ifdef RW_PSP
+#if defined(RW_PSP) && !defined(N3DS)
 		evictRaster(raster);
+		geStats.texUp++;
 #endif
 	}
 	if(raster->pixels)
@@ -400,8 +401,9 @@ rasterUnlockPalette(Raster *raster)
 	PspRaster *natras = GETPSPRASTEREXT(raster);
 	if(natras->palette){
 		writebackRange(natras->palette, natras->psm == PSM_T4 ? 64 : 1024);
-#ifdef RW_PSP
+#if defined(RW_PSP) && !defined(N3DS)
 		evictRaster(raster);
+		geStats.texUp++;
 #endif
 	}
 	raster->privateFlags &= ~(Raster::PRIVATELOCK_READ_PALETTE|Raster::PRIVATELOCK_WRITE_PALETTE);
@@ -641,8 +643,9 @@ rasterFromImage(Raster *raster, Image *image)
 	writebackRange(natras->data, natras->dataSize);
 	if(img != image)
 		img->destroy();
-#ifdef RW_PSP
+#if defined(RW_PSP) && !defined(N3DS)
 	evictRaster(raster);
+	geStats.texUp++;
 #endif
 	return 1;
 }
@@ -1010,6 +1013,9 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 	rwFree(src); rwFree(lin); rwFree(lin8);
 	tex->raster = raster;
 	t4Expanded++;
+#if defined(RW_PSP) && !defined(N3DS)
+	geStats.texUp++;
+#endif
 	return tex;
 }
 #endif
@@ -1302,6 +1308,9 @@ readNativeTexture(Stream *stream)
 #endif
 	writebackRange(natras->data, natras->dataSize);
 	tex->raster = raster;
+#if defined(RW_PSP) && !defined(N3DS)
+	geStats.texUp++;
+#endif
 #ifdef N3DS
 	convertRasterNow(raster);
 #endif
@@ -1428,7 +1437,7 @@ destroyNativeRaster(void *object, int32 offset, int32)
 	Raster *raster = (Raster*)object;
 	PspRaster *natras = PLUGINOFFSET(PspRaster, object, offset);
 	if(raster->platform == PLATFORM_PSP){
-#ifdef RW_PSP
+#if defined(RW_PSP) && !defined(N3DS)
 		evictRaster(raster);
 #endif
 		if(natras->ownsData){

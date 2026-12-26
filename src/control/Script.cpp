@@ -780,6 +780,14 @@ void CTheScripts::Init()
 	ReadObjectNamesFromScript();
 	UpdateObjectIndices();
 	bAlreadyRunningAMissionScript = false;
+#ifdef PSP
+	{
+		extern bool pspMissionSelectorUsed;
+		extern char pspActiveMissionName[12];
+		pspMissionSelectorUsed = false;
+		pspActiveMissionName[0] = '\0';
+	}
+#endif
 	bUsingAMultiScriptFile = true;
 	for (int i = 0; i < MAX_NUM_MISSION_SCRIPTS; i++)
 		MultiScriptArray[i] = 0;
@@ -1565,8 +1573,13 @@ int8 CRunningScript::ProcessCommands0To99(int32 command)
 		/* Check COMMAND_GOTO note. */
 		return 0;
 	case COMMAND_TERMINATE_THIS_SCRIPT:
-		if (m_bMissionFlag)
+		if (m_bMissionFlag) {
 			CTheScripts::bAlreadyRunningAMissionScript = false;
+#ifdef PSP
+			extern char pspActiveMissionName[12];
+			pspActiveMissionName[0] = '\0';
+#endif
+		}
 		RemoveScriptFromList(&CTheScripts::pActiveScripts);
 		AddScriptToList(&CTheScripts::pIdleScripts);
 		m_bIsActive = false;

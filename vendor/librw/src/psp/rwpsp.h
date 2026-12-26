@@ -25,6 +25,7 @@ uint32 *bakeRecordEnd(unsigned int *start, uint8 *touchesLights);
 bool32 bakeReplay(uint32 *b, uint8 touchesLights);
 // the PSP's save/load screens over the last frame (pspdevice.cpp)
 void utilityDialog(int32 (*step)(void));
+extern volatile int32 inSystemDialog;
 bool32 makeRasterTrueColour(Raster *raster);
 void describeDrawState(char *buf, int32 len);
 extern int32 logSpriteDraws;	// black squares hunt (cheat menu), 0 = normal
@@ -163,6 +164,7 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint16     *indexBuffer;
 	uint32      totalNumVertex;
 	uint32      totalNumIndex;
+	uint32      totalNumTris;
 	InstanceData *inst;
 	uint16     *tessIndexBuffer;	// nil if the model has no split version
 	TessChunk  *chunks;		// (tessIndexBuffer by area)
@@ -178,6 +180,8 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32      bakeKey[4];
 	uint32      bakeEpoch[4];
 	uint8       bakeTouchesLights[4];
+	uint16      bakeTexSw[4];
+	uint16      bakeTexUp[4];
 	uint8       isCutoutSafe;	// 1: opaque/1-bit alpha-test cutout, cached at instance time
 	uint8       hasEnvMap;	// 1: at least one material uses MatFX::ENVMAP, cached at instance time
 	uint32      bakeNext;	// slot to replace next
@@ -303,7 +307,9 @@ void invalidateLightingCache(void);
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);
-void neonBloom(int32 alpha);
+void resetMotionBlur(void);
+void neonBloom(int32 alpha, uint8 thresh = 0x3Au);
+void invalidateBake(void);
 struct PspDynPointLight {
 	float32 x, y, z, radius;
 	uint32 col;
@@ -336,6 +342,18 @@ void frameRecordVisUs(uint32 us);
 extern uint32 lastFrameVerts, lastFrameDraws;
 extern uint32 listPeakBytes;
 extern uint32 listDroppedDraws;
+struct PspGeStats {
+	uint32 draws, verts, tris;
+	uint32 texSw, texUp;
+	uint32 geListSum, geListPeak, geListCap;
+	uint32 bakeHits, bakeMisses, bakeResets;
+	uint32 clipAtomics, tessAtomics;
+	uint32 envDraws, skinAtomics, skinBatches, skinBones;
+	uint32 d2Batches, d2Sprites;
+	uint32 vblankWaitUs, frameListEndUs;
+};
+extern PspGeStats geStats;
+extern uint32 bakeRecTexSw, bakeRecTexUp;
 // 2D overlay (HUD) cache, see pspdevice.cpp
 void overlayBegin(void);
 void overlayEnd(void);
@@ -344,7 +362,10 @@ void overlayDiscard(void);
 extern uint32 overlayBytes;
 bool32 isAtomicCutoutSafe(Atomic *atomic);
 void renderStaticLodAtomic(Atomic *atomic);
+extern Atomic::RenderCB altDefaultRenderCB;
 void renderStaticWorldAtomic(Atomic *atomic, bool32 checkTess);
+void initClipCache(void);
+extern float32 envMapMaxDistSq;
 #ifdef N3DS
 // 3DS backend (3ds/c3d*.cpp)
 extern int32 c3dTexShift;	// textures drawn at 1/2^shift size
@@ -356,6 +377,14 @@ extern void (*c3dLog)(const char *msg);	// draws the bottom screen (Im2D, 320x24
 void convertRasterNow(Raster *raster);	// make the PICA texture, free the PSP copy
 #endif
 
+struct PspSprite2D
+{
+	float32 x0, y0, x1, y1;
+	float32 u0, v0, u1, v1;
+	float32 screenZ;	// [0, 1] matching Im2DVertex::z (0 = near, 1 = far)
+	uint32  color;		// packed ABGR: r | (g<<8) | (b<<16) | (a<<24)
+};
+void drawSprites2DBatch(const PspSprite2D *sprites, int32 count);
 void im2DRenderLine(void*, int32, int32, int32);
 void im2DRenderTriangle(void*, int32, int32, int32, int32);
 void im2DRenderPrimitive(PrimitiveType, void*, int32);

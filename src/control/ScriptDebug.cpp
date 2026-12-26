@@ -12,6 +12,13 @@
 #include "Messages.h"
 #include "Timer.h"
 #include "Stats.h"
+#ifdef MISSION_SWITCHER
+#include "Game.h"
+#include "World.h"
+#include "PlayerPed.h"
+#include "Vehicle.h"
+#include "Streaming.h"
+#endif
 #ifdef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT
 #include <stdarg.h>
 #endif
@@ -1716,21 +1723,62 @@ void CRunningScript::LogAfterProcessingCommand(int32 command)
 void
 CTheScripts::SwitchToMission(int32 mission)
 {
-	for (CRunningScript* pScript = CTheScripts::pActiveScripts; pScript != nil; pScript = pScript->GetNext()) {
-		if (!pScript->m_bIsMissionScript || !pScript->m_bDeatharrestEnabled) {
+	if (mission < 0 || mission >= CTheScripts::NumberOfMissionScripts)
+		return;
+
+	CRunningScript* pScript = CTheScripts::pActiveScripts;
+	while (pScript != nil) {
+		CRunningScript* pNext = pScript->GetNext();
+		if (!pScript->m_bIsMissionScript) {
+			pScript = pNext;
 			continue;
 		}
-		while (pScript->m_nStackPointer > 0)
-			--pScript->m_nStackPointer;
+		if (pScript->m_bDeatharrestEnabled && pScript->m_nStackPointer > 0) {
+			while (pScript->m_nStackPointer > 0)
+				--pScript->m_nStackPointer;
 
-		pScript->m_nIp = pScript->m_anStack[pScript->m_nStackPointer];
-		*(int32*)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
-		pScript->m_nWakeTime = 0;
-		pScript->m_bDeatharrestExecuted = true;
+			pScript->m_nIp = pScript->m_anStack[pScript->m_nStackPointer];
+			if (CTheScripts::OnAMissionFlag)
+				*(int32*)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+			pScript->m_nWakeTime = 0;
+			pScript->m_bDeatharrestExecuted = true;
 
-		while (!pScript->ProcessOneCommand());
-
+			int guard = 0;
+			while (!pScript->ProcessOneCommand() && ++guard < 4096)
+				;
+			if (pScript->m_bIsActive) {
+				CTheScripts::MissionCleanUp.Process();
+				pScript->RemoveScriptFromList(&CTheScripts::pActiveScripts);
+				pScript->AddScriptToList(&CTheScripts::pIdleScripts);
+				pScript->m_bIsActive = false;
+				if (pScript->m_bMissionFlag)
+					CTheScripts::bAlreadyRunningAMissionScript = false;
+			}
+		} else {
+			CTheScripts::MissionCleanUp.Process();
+			pScript->RemoveScriptFromList(&CTheScripts::pActiveScripts);
+			pScript->AddScriptToList(&CTheScripts::pIdleScripts);
+			pScript->m_bIsActive = false;
+			if (pScript->m_bMissionFlag)
+				CTheScripts::bAlreadyRunningAMissionScript = false;
+		}
 		CMessages::ClearMessages();
+		pScript = pNext;
+	}
+
+	if (CTheScripts::OnAMissionFlag)
+		*(int32*)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+	CTheScripts::bAlreadyRunningAMissionScript = false;
+
+	if (CGame::currArea != AREA_MAIN_MAP) {
+		CGame::currArea = AREA_MAIN_MAP;
+		CPlayerPed* pl = FindPlayerPed();
+		if (pl != nil) {
+			pl->m_area = AREA_MAIN_MAP;
+			if (pl->InVehicle() && pl->m_pMyVehicle != nil)
+				pl->m_pMyVehicle->m_area = AREA_MAIN_MAP;
+		}
+		CStreaming::RemoveBuildingsNotInArea(AREA_MAIN_MAP);
 	}
 
 	if (CTheScripts::NumberOfExclusiveMissionScripts > 0 && mission <= UINT16_MAX - 2)
@@ -1752,6 +1800,10 @@ CTheScripts::SwitchToMission(int32 mission)
 	CFileMgr::ChangeDir("\\");
 	int handle = CFileMgr::OpenFile("data\\main.scm", "rb");
 #endif
+	if (handle == 0) {
+		CTimer::Resume();
+		return;
+	}
 	CFileMgr::Seek(handle, offset, 0);
 	CFileMgr::Read(handle, (char*)&CTheScripts::ScriptSpace[SIZE_MAIN_SCRIPT], SIZE_MISSION_SCRIPT);
 	CFileMgr::CloseFile(handle);

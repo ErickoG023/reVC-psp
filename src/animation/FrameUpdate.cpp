@@ -446,6 +446,20 @@ FrameUpdateCallBackOffscreen(AnimBlendFrameData *frame, void *arg)
 {
 	if(frame->flag & AnimBlendFrameData::VELOCITY_EXTRACTION && gpAnimBlendClump->velocity2d)
 		FrameUpdateCallBackWithVelocityExtractionSkinned(frame, arg);
+#ifdef PSP
+	else{
+		AnimBlendFrameUpdateData *updateData = (AnimBlendFrameUpdateData*)arg;
+		for(CAnimBlendNode **node = updateData->nodes; *node; node++){
+			CAnimBlendNode *n = *node;
+			if(n->sequence && n->association->IsRunning()){
+				n->remainingTime -= n->association->timeStep;
+				if(n->remainingTime <= 0.0f)
+					n->NextKeyFrame();
+			}
+			++*node;
+		}
+	}
+#endif
 }
 
 
@@ -666,3 +680,27 @@ FrameUpdateCallBackSkinnedCompressed(AnimBlendFrameData *frame, void *arg)
 		}
 	}
 }
+
+#ifdef PSP
+// Lightweight offscreen/staggered compressed anim update: preserves root velocity
+// extraction on frame 0 and advances keyframe timers on all other bones without
+// unpacking quaternions, running Nlerp/Normalise, or triggering FindKeyFrame later.
+void
+FrameUpdateCallBackOffscreenCompressed(AnimBlendFrameData *frame, void *arg)
+{
+	if(frame->flag & AnimBlendFrameData::VELOCITY_EXTRACTION && gpAnimBlendClump->velocity2d){
+		FrameUpdateCallBackSkinnedCompressed(frame, arg);
+		return;
+	}
+	AnimBlendFrameUpdateData *updateData = (AnimBlendFrameUpdateData*)arg;
+	for(CAnimBlendNode **node = updateData->nodes; *node; node++){
+		CAnimBlendNode *n = *node;
+		if(n->sequence && n->association->IsRunning()){
+			n->remainingTime -= n->association->timeStep;
+			if(n->remainingTime <= 0.0f)
+				n->NextKeyFrameCompressed();
+		}
+		++*node;
+	}
+}
+#endif

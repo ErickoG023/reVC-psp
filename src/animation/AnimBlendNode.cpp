@@ -37,8 +37,25 @@ CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
 			trans *= blend;
 		}
 		if(sequence->type & CAnimBlendSequence::KF_ROT){
+#ifdef PSP
+			const CQuaternion &q1 = kfB->rotation;
+			const CQuaternion &q2 = kfA->rotation;
+			float dot = q1.x*q2.x + q1.y*q2.y + q1.z*q2.z + q1.w*q2.w;
+			float w1 = 1.0f - t;
+			float w2 = dot < 0.0f ? -t : t;
+			rot.x = w1*q1.x + w2*q2.x;
+			rot.y = w1*q1.y + w2*q2.y;
+			rot.z = w1*q1.z + w2*q2.z;
+			rot.w = w1*q1.w + w2*q2.w;
+			float lenSq = rot.x*rot.x + rot.y*rot.y + rot.z*rot.z + rot.w*rot.w;
+			if(lenSq > 1e-8f)
+				rot.Scale(blend * RecipSqrt(lenSq));
+			else
+				rot.Scale(blend);
+#else
 			rot.Slerp(kfB->rotation, kfA->rotation, theta, invSin, t);
 			rot.Scale(blend);
+#endif
 		}
 	}
 
@@ -75,8 +92,23 @@ CAnimBlendNode::UpdateCompressed(CVector &trans, CQuaternion &rot, float weight)
 			CQuaternion rotA, rotB;
 			kfA->GetRotation(&rotA);
 			kfB->GetRotation(&rotB);
+#ifdef PSP
+			float dot = rotB.x*rotA.x + rotB.y*rotA.y + rotB.z*rotA.z + rotB.w*rotA.w;
+			float w1 = 1.0f - t;
+			float w2 = dot < 0.0f ? -t : t;
+			rot.x = w1*rotB.x + w2*rotA.x;
+			rot.y = w1*rotB.y + w2*rotA.y;
+			rot.z = w1*rotB.z + w2*rotA.z;
+			rot.w = w1*rotB.w + w2*rotA.w;
+			float lenSq = rot.x*rot.x + rot.y*rot.y + rot.z*rot.z + rot.w*rot.w;
+			if(lenSq > 1e-8f)
+				rot.Scale(blend * RecipSqrt(lenSq));
+			else
+				rot.Scale(blend);
+#else
 			rot.Slerp(rotB, rotA, theta, invSin, t);
 			rot.Scale(blend);
+#endif
 		}
 	}
 
@@ -214,6 +246,10 @@ CAnimBlendNode::SetupKeyFrameCompressed(void)
 void
 CAnimBlendNode::CalcDeltas(void)
 {
+#ifdef PSP
+	// Fast Nlerp path computes dot-sign inline without Acos/Sin per keyframe advance.
+	return;
+#else
 	if((sequence->type & CAnimBlendSequence::KF_ROT) == 0)
 		return;
 	KeyFrame *kfA = sequence->GetKeyFrame(frameA);
@@ -223,11 +259,16 @@ CAnimBlendNode::CalcDeltas(void)
 		cos = 1.0f;
 	theta = Acos(cos);
 	invSin = theta == 0.0f ?  0.0f : 1.0f/Sin(theta);
+#endif
 }
 
 void
 CAnimBlendNode::CalcDeltasCompressed(void)
 {
+#ifdef PSP
+	// Fast Nlerp path computes dot-sign inline without Acos/Sin or mutating kfB.
+	return;
+#else
 	if((sequence->type & CAnimBlendSequence::KF_ROT) == 0)
 		return;
 	KeyFrameCompressed *kfA = sequence->GetKeyFrameCompressed(frameA);
@@ -245,6 +286,7 @@ CAnimBlendNode::CalcDeltasCompressed(void)
 		cos = 1.0f;
 	theta = Acos(cos);
 	invSin = theta == 0.0f ?  0.0f : 1.0f/Sin(theta);
+#endif
 }
 
 void

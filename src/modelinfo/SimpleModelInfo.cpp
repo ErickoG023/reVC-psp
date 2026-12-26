@@ -9,6 +9,7 @@
 #include "custompipes.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include "CutsceneMgr.h"
 #endif
 
 void
@@ -326,7 +327,7 @@ ScaledLodDistance(CSimpleModelInfo *mi, float d)
 		// while keeping a bounding-radius safety floor so giant buildings never vanish nearby.
 		float floorMin = rad > 0.0f ? (rad + 20.0f) : 0.0f;
 		if(floorMin > d) floorMin = d;
-		float fgCap = pspActiveFgDist;
+		float fgCap = CCutsceneMgr::IsRunning() ? Min(pspActiveFgDist, 95.0f) : pspActiveFgDist;
 		if(fgCap < floorMin) fgCap = floorMin;
 		if(r > fgCap) r = fgCap;
 		if(r < floorMin) r = floorMin;

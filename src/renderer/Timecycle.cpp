@@ -501,16 +501,36 @@ CTimeCycle::Update(void)
 	// (155 m compact downtown -> 580-650 m cross-bay skyline) so opposite-island
 	// LOD_* / IslandLOD* silhouettes render cleanly and dissolve smoothly into haze.
 	if(CGame::currArea == AREA_MAIN_MAP){
+		float rawFar = m_fCurrentFarClip;
+		float rawFogStart = m_fCurrentFogStart;
 		float targetFar = pspActiveLodDist + 10.0f;
 		if(m_fCurrentFarClip > targetFar)
 			m_fCurrentFarClip = targetFar;
 		float targetFogEnd = pspActiveLodDist - 8.0f;
 		if(targetFogEnd < 120.0f)
 			targetFogEnd = 120.0f;
-		float targetFogStart = targetFogEnd * 0.45f;
-		if(CWeather::Foggyness > 0.0f){
-			float foggyStart = Clamp(m_fCurrentFogStart, 5.0f, targetFogStart);
-			targetFogStart = targetFogStart * (1.0f - CWeather::Foggyness) + foggyStart * CWeather::Foggyness;
+		float targetFogStart;
+		if(pspFogPresetMenu == 4){
+			// PS2: preserve authentic timecyc.dat FogStart ratio clamped to [0.18, 0.48]
+			// so sunny days stay softly hazy and cloudy/rainy/foggy weather gets moody.
+			float rawRatio = (rawFar > 10.0f) ? (rawFogStart / rawFar) : 0.30f;
+			float ps2Ratio = Clamp(rawRatio, 0.18f, 0.48f);
+			targetFogStart = targetFogEnd * ps2Ratio;
+			if(CWeather::Foggyness > 0.0f){
+				float foggyStart = Clamp(rawFogStart, 5.0f, targetFogStart);
+				targetFogStart = targetFogStart * (1.0f - CWeather::Foggyness) + foggyStart * CWeather::Foggyness;
+			}
+		}else{
+			// MEDIUM (VCS-style) & HIGH use 0.62x; PC pushes fog far back (0.80x) for crisp air;
+			// LOW & DYNAMIC keep 0.45x.
+			float fogStartRatio = (pspFogPresetMenu == 5) ? 0.80f :
+				((pspFogPresetMenu == 1 || pspFogPresetMenu == 2) ? 0.62f : 0.45f);
+			targetFogStart = targetFogEnd * fogStartRatio;
+			if(CWeather::Foggyness > 0.0f){
+				float fogWeight = (pspFogPresetMenu == 5) ? (CWeather::Foggyness * 0.5f) : CWeather::Foggyness;
+				float foggyStart = Clamp(rawFogStart, 5.0f, targetFogStart);
+				targetFogStart = targetFogStart * (1.0f - fogWeight) + foggyStart * fogWeight;
+			}
 		}
 		m_fCurrentFogStart = Clamp(targetFogStart, 5.0f, targetFogEnd - 30.0f);
 		rw::psp::fogEndOverride = targetFogEnd;
@@ -589,20 +609,47 @@ CTimeCycle::Update(void)
 			m_fCurrentDirectionalGreen *= dirScale;
 			m_fCurrentDirectionalBlue  *= dirScale;
 		}
-		const float minWorldAmb = 0.24f;
-		if(m_fCurrentAmbientRed      < minWorldAmb) m_fCurrentAmbientRed      = minWorldAmb;
-		if(m_fCurrentAmbientGreen    < minWorldAmb) m_fCurrentAmbientGreen    = minWorldAmb;
-		if(m_fCurrentAmbientBlue     < minWorldAmb) m_fCurrentAmbientBlue     = minWorldAmb;
-		if(m_fCurrentAmbientRed_Bl   < minWorldAmb) m_fCurrentAmbientRed_Bl   = minWorldAmb;
-		if(m_fCurrentAmbientGreen_Bl < minWorldAmb) m_fCurrentAmbientGreen_Bl = minWorldAmb;
-		if(m_fCurrentAmbientBlue_Bl  < minWorldAmb) m_fCurrentAmbientBlue_Bl  = minWorldAmb;
-		const float minObjAmb = 0.22f;
-		if(m_fCurrentAmbientRed_Obj      < minObjAmb) m_fCurrentAmbientRed_Obj      = minObjAmb;
-		if(m_fCurrentAmbientGreen_Obj    < minObjAmb) m_fCurrentAmbientGreen_Obj    = minObjAmb;
-		if(m_fCurrentAmbientBlue_Obj     < minObjAmb) m_fCurrentAmbientBlue_Obj     = minObjAmb;
-		if(m_fCurrentAmbientRed_Obj_Bl   < minObjAmb) m_fCurrentAmbientRed_Obj_Bl   = minObjAmb;
-		if(m_fCurrentAmbientGreen_Obj_Bl < minObjAmb) m_fCurrentAmbientGreen_Obj_Bl = minObjAmb;
-		if(m_fCurrentAmbientBlue_Obj_Bl  < minObjAmb) m_fCurrentAmbientBlue_Obj_Bl  = minObjAmb;
+		if(pspEnhancedLightsMenu){
+			// Chroma-preserving proportional luminance floor: keeps dark asphalt &
+			// alleys readable on PSP-2000 LCD while preserving deep blue/cyan rain
+			// nights and crisp contrast for neons, headlights, and 2DFX coronas.
+			auto applyLumFloor = [](float &r, float &g, float &b, float minLum, float minChan){
+				float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+				if(lum < minLum){
+					if(lum > 0.005f){
+						float s = minLum / lum;
+						r *= s; g *= s; b *= s;
+						if(r > 1.0f) r = 1.0f;
+						if(g > 1.0f) g = 1.0f;
+						if(b > 1.0f) b = 1.0f;
+					}else{
+						r = g = b = minLum;
+					}
+				}
+				if(r < minChan) r = minChan;
+				if(g < minChan) g = minChan;
+				if(b < minChan) b = minChan;
+			};
+			applyLumFloor(m_fCurrentAmbientRed,        m_fCurrentAmbientGreen,        m_fCurrentAmbientBlue,        0.15f, 0.09f);
+			applyLumFloor(m_fCurrentAmbientRed_Bl,     m_fCurrentAmbientGreen_Bl,     m_fCurrentAmbientBlue_Bl,     0.15f, 0.09f);
+			applyLumFloor(m_fCurrentAmbientRed_Obj,    m_fCurrentAmbientGreen_Obj,    m_fCurrentAmbientBlue_Obj,    0.16f, 0.09f);
+			applyLumFloor(m_fCurrentAmbientRed_Obj_Bl, m_fCurrentAmbientGreen_Obj_Bl, m_fCurrentAmbientBlue_Obj_Bl, 0.16f, 0.09f);
+		}else{
+			const float minWorldAmb = 0.24f;
+			if(m_fCurrentAmbientRed      < minWorldAmb) m_fCurrentAmbientRed      = minWorldAmb;
+			if(m_fCurrentAmbientGreen    < minWorldAmb) m_fCurrentAmbientGreen    = minWorldAmb;
+			if(m_fCurrentAmbientBlue     < minWorldAmb) m_fCurrentAmbientBlue     = minWorldAmb;
+			if(m_fCurrentAmbientRed_Bl   < minWorldAmb) m_fCurrentAmbientRed_Bl   = minWorldAmb;
+			if(m_fCurrentAmbientGreen_Bl < minWorldAmb) m_fCurrentAmbientGreen_Bl = minWorldAmb;
+			if(m_fCurrentAmbientBlue_Bl  < minWorldAmb) m_fCurrentAmbientBlue_Bl  = minWorldAmb;
+			const float minObjAmb = 0.22f;
+			if(m_fCurrentAmbientRed_Obj      < minObjAmb) m_fCurrentAmbientRed_Obj      = minObjAmb;
+			if(m_fCurrentAmbientGreen_Obj    < minObjAmb) m_fCurrentAmbientGreen_Obj    = minObjAmb;
+			if(m_fCurrentAmbientBlue_Obj     < minObjAmb) m_fCurrentAmbientBlue_Obj     = minObjAmb;
+			if(m_fCurrentAmbientRed_Obj_Bl   < minObjAmb) m_fCurrentAmbientRed_Obj_Bl   = minObjAmb;
+			if(m_fCurrentAmbientGreen_Obj_Bl < minObjAmb) m_fCurrentAmbientGreen_Obj_Bl = minObjAmb;
+			if(m_fCurrentAmbientBlue_Obj_Bl  < minObjAmb) m_fCurrentAmbientBlue_Obj_Bl  = minObjAmb;
+		}
 	}
 #endif
 

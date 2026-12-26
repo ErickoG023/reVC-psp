@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "main.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "RpAnimBlend.h"
 #include "AnimBlendClumpData.h"
 #include "AnimBlendAssociation.h"
@@ -395,7 +398,19 @@ CPed::SetAttack(CEntity *victim)
 				SetStoredState();
 
 			SetPedState(PED_ATTACK);
+#ifdef PSP
+			{
+				eWeaponType wt = GetWeapon()->m_eWeaponType;
+				bool keepMoving = IsPlayer() && pspQoL.moveHeavyWeap && !bIsDucking && !m_attachedTo && !bInVehicle &&
+					(wt == WEAPONTYPE_MINIGUN || wt == WEAPONTYPE_ROCKETLAUNCHER || wt == WEAPONTYPE_FLAMETHROWER ||
+					 wt == WEAPONTYPE_M60 || wt == WEAPONTYPE_M4 || wt == WEAPONTYPE_RUGER ||
+					 wt == WEAPONTYPE_SHOTGUN || wt == WEAPONTYPE_SPAS12_SHOTGUN || wt == WEAPONTYPE_STUBBY_SHOTGUN);
+				if (!keepMoving)
+					SetMoveState(PEDMOVE_NONE);
+			}
+#else
 			SetMoveState(PEDMOVE_NONE);
+#endif
 			if (bCrouchWhenShooting && bIsDucking && curWeapon->IsFlagSet(WEAPONFLAG_CROUCHFIRE)) {
 				CAnimBlendAssociation* curMoveAssoc = RpAnimBlendClumpGetAssociation(GetClump(), GetCrouchFireAnim(curWeapon));
 				if (curMoveAssoc) {

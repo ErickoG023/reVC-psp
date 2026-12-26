@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "main.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "Draw.h"
 #include "World.h"
 #include "Vehicle.h"
@@ -1636,6 +1639,10 @@ CCam::WorkOutCamHeight(const CVector &TargetCoors, float TargetOrientation, floa
 		ExtraOffset = INIT_RC_HELI_ALPHA_EXTRA;
 	else if(id == MI_RCBARON)
 		ExtraOffset = INIT_RC_PLANE_ALPHA_EXTRA;
+#ifdef PSP
+	if(pspQoL.carCam && !isHeli)
+		ExtraOffset += 0.09f;
+#endif
 
 	if(ResetStatics){
 		AlphaOffset = 0.0f;
@@ -2239,10 +2246,11 @@ PspSteadyAim(float lr, float ud, float fov, float &beta, float &alpha)
 	if(x == 0.0f && Abs(sx) < 0.05f) sx = 0.0f;
 	if(y == 0.0f && Abs(sy) < 0.05f) sy = 0.0f;
 	float zoom = fov/80.0f;
+	float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
 	// between a square and a cube: fine aim with small pushes, the full push turns
 	// at about 60 degrees a second (the original game turns about four times faster)
-	beta += sx*Abs(sx)*(0.5f + 0.5f*Abs(sx)) * 0.025f * zoom * step;
-	alpha += sy*Abs(sy)*(0.5f + 0.5f*Abs(sy)) * 0.016f * zoom * step;
+	beta += sx*Abs(sx)*(0.5f + 0.5f*Abs(sx)) * 0.025f * zoom * step * sens;
+	alpha += sy*Abs(sy)*(0.5f + 0.5f*Abs(sy)) * 0.016f * zoom * step * sens;
 }
 
 // The arrows while aiming: a slow, even turn for a precise shot (about 10
@@ -2253,8 +2261,9 @@ PspDpadAim(float fov, float &beta, float &alpha)
 	extern int pspAimDpadX, pspAimDpadY;
 	float zoom = fov/80.0f;
 	float step = CTimer::GetTimeStep();
-	beta -= pspAimDpadX * DEGTORAD(0.25f) * zoom * step;
-	alpha += pspAimDpadY * DEGTORAD(0.18f) * zoom * step;
+	float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
+	beta -= pspAimDpadX * DEGTORAD(0.25f) * zoom * step * sens;
+	alpha += pspAimDpadY * DEGTORAD(0.18f) * zoom * step * sens;
 }
 #endif
 
@@ -2326,8 +2335,13 @@ CCam::Process_Rocket(const CVector &CameraTarget, float, float, float)
 		{
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
-		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
-		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#ifdef PSP
+		float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
+#else
+		float sens = 1.0f;
+#endif
+		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
+		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
 		}
 	}
 	while(Beta >= PI) Beta -= 2*PI;
@@ -2450,8 +2464,13 @@ CCam::Process_M16_1stPerson(const CVector &CameraTarget, float, float, float)
 		{
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
-		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
-		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#ifdef PSP
+		float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
+#else
+		float sens = 1.0f;
+#endif
+		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
+		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
 		}
 	}
 	if (!isAttached) {
@@ -2657,8 +2676,13 @@ CCam::Process_1stPerson(const CVector &CameraTarget, float TargetOrientation, fl
 		{
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
-		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
-		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#ifdef PSP
+		float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
+#else
+		float sens = 1.0f;
+#endif
+		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
+		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
 		}
 		while(Beta >= PI) Beta -= 2*PI;
 		while(Beta < -PI) Beta += 2*PI;
@@ -3023,8 +3047,13 @@ CCam::Process_Sniper(const CVector &CameraTarget, float TargetOrientation, float
 		{
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
-		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
-		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#ifdef PSP
+		float sens = (pspQoL.aimSens == 1) ? 0.65f : ((pspQoL.aimSens == 2) ? 1.45f : 1.0f);
+#else
+		float sens = 1.0f;
+#endif
+		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
+		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep() * sens;
 		}
 	}
 	while(Beta >= PI) Beta -= 2*PI;
@@ -5038,6 +5067,12 @@ CCam::Process_FollowCar_SA(const CVector& CameraTarget, float TargetOrientation,
 			newDistance += radiusToStayOutside;
 			zoomModeAlphaOffset += 0.3f / newDistance * radiusToStayOutside;
 		}
+#ifdef PSP
+		if (pspQoL.carCam && (isCar || isBike)) {
+			TargetCoors.z += 0.30f;
+			zoomModeAlphaOffset += 0.09f;
+		}
+#endif
 	} else {
 		// 0.6f = fTestShiftHeliCamTarget
 		TargetCoors += 0.6f * car->GetUp() * colMaxZ;

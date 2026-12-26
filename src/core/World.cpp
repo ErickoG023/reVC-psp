@@ -176,6 +176,9 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
 	float dist;
 
 	AdvanceCurrentScanCode();
+#ifdef PSP
+	pspPerfAccum.rayLos++;
+#endif
 
 	entity = nil;
 	dist = 1.0f;
@@ -464,6 +467,9 @@ CWorld::ProcessVerticalLine(const CVector &point1, float z2, CColPoint &point, C
                             bool ignoreSeeThrough, CStoredCollPoly *poly)
 {
 	AdvanceCurrentScanCode();
+#ifdef PSP
+	pspPerfAccum.rayVert++;
+#endif
 	CVector point2(point1.x, point1.y, z2);
 	int secX = GetSectorIndexX(point1.x);
 	int secY = GetSectorIndexY(point1.y);
@@ -2076,16 +2082,15 @@ CWorld::Process(void)
 					if (!movingEnt->bOffscreen)
 						movingEnt->bOffscreen = !movingEnt->GetIsOnScreen();
 #ifdef PSP
-					// Distant people: the skeleton is posed every other frame past
-					// 30 m and every 4th past 60 m (the animation time still runs
-					// every frame). They are a few pixels tall there, the CPU time
-					// goes to the people close by.
+					// Distant people: pose the skeleton every other frame past
+					// 22 m and every 4th past 36 m (animation timers and root
+					// motion extraction still run every frame).
 					bool pose = !movingEnt->bOffscreen;
 					if(pose && movingEnt->IsPed() && movingEnt != FindPlayerPed()){
 						float d2 = (movingEnt->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr();
-						if(d2 > SQR(30.0f)){
+						if(d2 > SQR(22.0f)){
 							uint32 k = CTimer::GetFrameCounter() + (uint32)((uintptr)movingEnt >> 6);
-							if(d2 > SQR(60.0f) ? (k & 3) != 0 : (k & 1) != 0)
+							if(d2 > SQR(36.0f) ? (k & 3) != 0 : (k & 1) != 0)
 								pose = false;
 						}
 					}
@@ -2096,23 +2101,33 @@ CWorld::Process(void)
 				}
 			}
 		}
+#ifdef PSP
+		unsigned int pspTAnim = pspTimeUs();
+		pspPerfAccum.wAnim += pspTAnim - pspT0;
+#endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CPhysical *movingEnt = (CPhysical *)node->item;
 			if(movingEnt->bRemoveFromWorld) {
 				RemoveEntityInsteadOfProcessingIt(movingEnt);
 			} else {
 #ifdef PSP
-				// Under heavy load (pspDynHorizonT < 0.50), throttle distant (> 42 m)
+				if(movingEnt->IsPed())
+					pspPerfAccum.wPeds++;
+				else if(movingEnt->IsVehicle())
+					pspPerfAccum.wVehs++;
+				// Under heavy load or VCS MEDIUM (pspDynHorizonT <= 0.50), throttle distant (> 42 m)
 				// non-mission offscreen/low-priority ambient vehicles to every 2nd frame
 				// to keep W: physics/collision updates bounded around 5-7 ms.
-				if(pspDynHorizonT < 0.50f && movingEnt->IsVehicle()) {
+				if(pspDynHorizonT <= 0.50f && movingEnt->IsVehicle()) {
 					CVehicle *veh = (CVehicle *)movingEnt;
 					if(veh->VehicleCreatedBy != MISSION_VEHICLE && veh != FindPlayerVehicle() &&
 					   !veh->bIsLawEnforcer && (veh->bOffscreen || veh->GetStatus() == STATUS_SIMPLE)) {
 						if((veh->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > SQR(42.0f)) {
 							uint32 poolIdx = (uint32)CPools::GetVehiclePool()->GetJustIndex(veh);
-							if(((CTimer::GetFrameCounter() + poolIdx) & 1u) != 0)
+							if(((CTimer::GetFrameCounter() + poolIdx) & 1u) != 0) {
+								pspPerfAccum.pTh++;
 								continue;
+							}
 						}
 					}
 				}
@@ -2137,6 +2152,7 @@ CWorld::Process(void)
 #ifdef PSP
 		unsigned int pspT1 = pspTimeUs();
 		pspProf[22] += pspT1 - pspT0;
+		pspPerfAccum.wCtrl += pspT1 - pspTAnim;
 #endif
 		if(CReplay::IsPlayingBack()) {
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
@@ -2146,25 +2162,60 @@ CWorld::Process(void)
 				movingEnt->UpdateRwFrame();
 			}
 		} else {
+#ifdef PSP
+			const CVector pspCamPos = TheCamera.GetPosition();
+			CEntity *pspPlayerEnt = FindPlayerPed();
+#endif
 			bNoMoreCollisionTorque = false;
+#ifdef PSP
+			bool anyCol0 = false;
+#endif
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;
 				if(!movingEnt->bIsInSafePosition) {
+#ifdef PSP
+					anyCol0 = true;
+#endif
 					movingEnt->ProcessCollision();
 					movingEnt->GetMatrix().UpdateRW();
 					movingEnt->UpdateRwFrame();
+#ifdef PSP
+					// Distant offscreen peds (> 45 m) already resolved primary ground/collision
+					// in Pass 0: skip redundant passes 1-5 so convoy/ambient peds don't spin W:.
+					if(!movingEnt->bIsInSafePosition && movingEnt->IsPed() &&
+					   movingEnt != pspPlayerEnt && movingEnt->bOffscreen &&
+					   (movingEnt->GetPosition() - pspCamPos).MagnitudeSqr() > SQR(45.0f)) {
+						movingEnt->bIsInSafePosition = true;
+						pspPerfAccum.pTh++;
+					}
+#endif
 				}
 			}
+#ifdef PSP
+			if(anyCol0)
+				pspPerfAccum.cPass++;
+#endif
 			bNoMoreCollisionTorque = true;
 			for(int i = 0; i < 4; i++) {
 #ifdef PSP
 				bool anyUnsafe = false;
+				bool ranCol = false;
 #endif
 				for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 					CEntity *movingEnt = (CEntity *)node->item;
 					if(!movingEnt->bIsInSafePosition) {
 #ifdef PSP
+						// Cap torque-less collision retries on non-player peds beyond pass 2
+						// when offscreen or > 25 m away so tightly packed convoy soldiers don't
+						// spin all 6 collision passes per frame.
+						if(i >= 2 && movingEnt->IsPed() && movingEnt != pspPlayerEnt &&
+						   (movingEnt->bOffscreen || (movingEnt->GetPosition() - pspCamPos).MagnitudeSqr() > SQR(25.0f))) {
+							movingEnt->bIsInSafePosition = true;
+							pspPerfAccum.pTh++;
+							continue;
+						}
 						anyUnsafe = true;
+						ranCol = true;
 #endif
 						movingEnt->ProcessCollision();
 						movingEnt->GetMatrix().UpdateRW();
@@ -2172,13 +2223,21 @@ CWorld::Process(void)
 					}
 				}
 #ifdef PSP
+				if(ranCol)
+					pspPerfAccum.cPass++;
 				if(!anyUnsafe)
 					break;
 #endif
 			}
+#ifdef PSP
+			bool ranStuck = false;
+#endif
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;
 				if(!movingEnt->bIsInSafePosition) {
+#ifdef PSP
+					ranStuck = true;
+#endif
 					movingEnt->bIsStuck = true;
 					movingEnt->ProcessCollision();
 					movingEnt->GetMatrix().UpdateRW();
@@ -2186,6 +2245,10 @@ CWorld::Process(void)
 					if(!movingEnt->bIsInSafePosition) { movingEnt->bIsStuck = true; }
 				}
 			}
+#ifdef PSP
+			if(ranStuck)
+				pspPerfAccum.cPass++;
+#endif
 			bSecondShift = false;
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;
@@ -2216,7 +2279,11 @@ CWorld::Process(void)
 			}
 		}
 #ifdef PSP
-		pspProf[23] += pspTimeUs() - pspT1;
+		{
+			unsigned int pspColUs = pspTimeUs() - pspT1;
+			pspProf[23] += pspColUs;
+			pspPerfAccum.wColl += pspColUs;
+		}
 #endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CPed *movingPed = (CPed *)node->item;

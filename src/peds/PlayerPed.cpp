@@ -2,6 +2,31 @@
 
 #include "RwHelper.h"
 #include "PlayerPed.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+
+static inline bool
+pspIsSniperOrCamera(eWeaponType w)
+{
+	return w == WEAPONTYPE_SNIPERRIFLE || w == WEAPONTYPE_LASERSCOPE || w == WEAPONTYPE_CAMERA;
+}
+
+static inline bool
+pspIs3rdPersonOverrideWeapon(eWeaponType w)
+{
+	return w == WEAPONTYPE_M4 || w == WEAPONTYPE_RUGER || w == WEAPONTYPE_M60 ||
+	       w == WEAPONTYPE_ROCKETLAUNCHER || w == WEAPONTYPE_MINIGUN || w == WEAPONTYPE_FLAMETHROWER;
+}
+
+static inline bool
+pspIsHeavyMoveWeapon(eWeaponType w)
+{
+	return w == WEAPONTYPE_MINIGUN || w == WEAPONTYPE_ROCKETLAUNCHER ||
+	       w == WEAPONTYPE_FLAMETHROWER || w == WEAPONTYPE_M60 ||
+	       w == WEAPONTYPE_M4 || w == WEAPONTYPE_RUGER ||
+	       w == WEAPONTYPE_SHOTGUN || w == WEAPONTYPE_SPAS12_SHOTGUN || w == WEAPONTYPE_STUBBY_SHOTGUN;
+}
+#endif
 #include "Wanted.h"
 #include "Fire.h"
 #include "DMAudio.h"
@@ -905,7 +930,12 @@ CPlayerPed::PlayerControl1stPersonRunAround(CPad *padUsed)
 		return;
 	}
 
-	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && padUsed->GetSprint()) {
+	bool wantSprint1p = padUsed->GetSprint();
+#ifdef PSP
+	if (!wantSprint1p && pspQoL.autoSprint && !bIsDucking && !padUsed->GetTarget() && !m_pPointGunAt && padMoveInGameUnit > 1.75f)
+		wantSprint1p = true;
+#endif
+	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && wantSprint1p) {
 		m_nMoveState = PEDMOVE_SPRINT;
 	}
 	if (m_nPedState != PED_FIGHT)
@@ -1035,8 +1065,13 @@ CPlayerPed::CanIKReachThisTarget(CVector target, CWeapon* weapon, bool zRotImpor
 {
 	float angleToFace = CGeneral::GetRadianAngleBetweenPoints(target.x, target.y, GetPosition().x, GetPosition().y);
 	float angleDiff = CGeneral::LimitRadianAngle(angleToFace - m_fRotationCur);
+#ifdef PSP
+	float maxAngle = pspQoL.autoAim ? DEGTORAD(125.0f) : HALFPI;
+#else
+	float maxAngle = HALFPI;
+#endif
 
-	return (!zRotImportant || CWeaponInfo::GetWeaponInfo(weapon->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM) || Abs(angleDiff) <= HALFPI) &&
+	return (!zRotImportant || CWeaponInfo::GetWeaponInfo(weapon->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM) || Abs(angleDiff) <= maxAngle) &&
 		(CWeaponInfo::GetWeaponInfo(weapon->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM) || Abs(target.z - GetPosition().z) <= (target - GetPosition()).Magnitude2D());
 }
 
@@ -1066,6 +1101,10 @@ CPlayerPed::FindNextWeaponLockOnTarget(CEntity *previousTarget, bool lookToLeft)
 {
 	CEntity *nextTarget = nil;
 	float weaponRange = CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->m_fRange;
+#ifdef PSP
+	if (pspQoL.autoAim)
+		weaponRange = Min(weaponRange * 1.30f, 55.0f);
+#endif
 	// nextTarget = nil; // duplicate
 	float lastCloseness = -10000.0f;
 	// CGeneral::GetATanOfXY(GetForward().x, GetForward().y); // unused
@@ -1108,6 +1147,10 @@ CPlayerPed::FindWeaponLockOnTarget(void)
 {
 	CEntity *nextTarget = nil;
 	float weaponRange = CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->m_fRange;
+#ifdef PSP
+	if (pspQoL.autoAim)
+		weaponRange = Min(weaponRange * 1.30f, 55.0f);
+#endif
 
 	if (m_pPointGunAt) {
 		CVector distVec = m_pPointGunAt->GetPosition() - GetPosition();
@@ -1268,8 +1311,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 		eWeaponType weapon = GetWeapon()->m_eWeaponType;
 #ifdef PSP
 		// free aim (R + down, like VCS): pistols and SMGs aim in first person
+		// (skipped when 3rd-person aim override is enabled)
 		extern int pspFreeAimReq;
-		if (pspFreeAimReq && padUsed->GetTarget() && !m_attachedTo &&
+		if (!pspQoL.thirdPersonAim && pspFreeAimReq && padUsed->GetTarget() && !m_attachedTo &&
 			(weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
 			 weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5)) {
 			ClearWeaponTarget();
@@ -1280,10 +1324,16 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 			return;
 		}
 #endif
-		if (weapon == WEAPONTYPE_ROCKETLAUNCHER || weapon == WEAPONTYPE_SNIPERRIFLE ||
-			weapon == WEAPONTYPE_LASERSCOPE || weapon == WEAPONTYPE_M4 ||
-			weapon == WEAPONTYPE_RUGER || weapon == WEAPONTYPE_M60 ||
-			weapon == WEAPONTYPE_CAMERA) {
+		bool force1stPerson = (weapon == WEAPONTYPE_SNIPERRIFLE || weapon == WEAPONTYPE_LASERSCOPE || weapon == WEAPONTYPE_CAMERA);
+#ifdef PSP
+		if (!pspQoL.thirdPersonAim)
+#endif
+		{
+			force1stPerson = force1stPerson ||
+				weapon == WEAPONTYPE_ROCKETLAUNCHER || weapon == WEAPONTYPE_M4 ||
+				weapon == WEAPONTYPE_RUGER || weapon == WEAPONTYPE_M60;
+		}
+		if (force1stPerson) {
 
 			if (padUsed->TargetJustDown() || TheCamera.m_bJustJumpedOutOf1stPersonBecauseOfTarget) {
 #ifdef FREE_CAM
@@ -1430,7 +1480,12 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 	}
 #endif
 
-	if (padUsed->GetTarget() && m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT && !TheCamera.Using1stPersonWeaponMode() && weaponInfo->IsFlagSet(WEAPONFLAG_CANAIM)) {
+	bool canAim3rd = weaponInfo->IsFlagSet(WEAPONFLAG_CANAIM);
+#ifdef PSP
+	if (pspQoL.thirdPersonAim && pspIs3rdPersonOverrideWeapon(GetWeapon()->m_eWeaponType))
+		canAim3rd = true;
+#endif
+	if (padUsed->GetTarget() && m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT && !TheCamera.Using1stPersonWeaponMode() && canAim3rd) {
 		if (m_pPointGunAt) {
 			// what??
 			if (!m_pPointGunAt
@@ -1474,6 +1529,13 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 		} else if (!CCamera::m_bUseMouse3rdPerson) {
 			if (padUsed->TargetJustDown() || TheCamera.m_bJustJumpedOutOf1stPersonBecauseOfTarget)
 				FindWeaponLockOnTarget();
+#ifdef PSP
+			// In 3rd-person aim override without a locked ped (e.g. aiming at cars/helis/tanks),
+			// keep Tommy aligned with the camera forward direction so shots match the crosshair.
+			if (pspQoL.thirdPersonAim && !m_pPointGunAt && !pspIsSniperOrCamera(GetWeapon()->m_eWeaponType)) {
+				m_fRotationDest = CGeneral::LimitRadianAngle(-TheCamera.Orientation);
+			}
+#endif
 		}
 	} else if (m_pPointGunAt) {
 		ClearWeaponTarget();
@@ -1498,6 +1560,10 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 bool
 CPlayerPed::MovementDisabledBecauseOfTargeting(void)
 {
+#ifdef PSP
+	if (pspQoL.moveHeavyWeap && !bIsDucking && !m_attachedTo && !bInVehicle && !pspIsSniperOrCamera(GetWeapon()->m_eWeaponType))
+		return false;
+#endif
 	return m_pPointGunAt && !CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM);
 }
 
@@ -1510,17 +1576,32 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 	float upDown = padUsed->GetPedWalkUpDown();
 	float padMoveInGameUnit;
 	bool smoothSprayWithoutMove = false;
+#ifdef PSP
+	bool allowHeavyMove = pspQoL.moveHeavyWeap && !bIsDucking && !m_attachedTo && !bInVehicle &&
+		pspIsHeavyMoveWeapon(GetWeapon()->m_eWeaponType);
+#endif
 
 	if (MovementDisabledBecauseOfTargeting()) {
 		upDown = 0.0f;
 		leftRight = 0.0f;
 	}
 
-	if (smoothSprayRate > 0.0f && upDown > 0.0f) {
+	if (smoothSprayRate > 0.0f && upDown > 0.0f
+#ifdef PSP
+		&& !allowHeavyMove
+#endif
+	) {
 		padMoveInGameUnit = 0.0f;
 		smoothSprayWithoutMove = true;
 	} else {
 		padMoveInGameUnit = CVector2D(leftRight, upDown).Magnitude() / PAD_MOVE_TO_GAME_WORLD_MOVE;
+#ifdef PSP
+		if (allowHeavyMove && (m_nPedState == PED_ATTACK || m_pPointGunAt != nil)) {
+			// Controlled heavy-weapon walk/strafe pace so walls & collision stay solid
+			if (padMoveInGameUnit > 1.15f)
+				padMoveInGameUnit = 1.15f;
+		}
+#endif
 	}
 
 #ifdef FREE_CAM
@@ -1533,9 +1614,24 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 	if (padMoveInGameUnit > 0.0f || smoothSprayWithoutMove) {
 		float padHeading = CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -leftRight, upDown);
 		float neededTurn = CGeneral::LimitRadianAngle(padHeading - camOrientation);
-		if (smoothSprayRate > 0.0f) {
+		if (smoothSprayRate > 0.0f
+#ifdef PSP
+			&& !allowHeavyMove
+#endif
+		) {
 			m_fRotationDest = m_fRotationCur - leftRight / 128.0f * smoothSprayRate * CTimer::GetTimeStep();
 		} else {
+#ifdef PSP
+			if (allowHeavyMove && m_pPointGunAt != nil) {
+				// Keep facing locked target while strafing around it
+				float toTgt = CGeneral::GetRadianAngleBetweenPoints(
+					m_pPointGunAt->GetPosition().x, m_pPointGunAt->GetPosition().y,
+					GetPosition().x, GetPosition().y);
+				m_fRotationDest = CGeneral::LimitRadianAngle(toTgt);
+			} else if (allowHeavyMove && pspQoL.thirdPersonAim && padUsed->GetTarget()) {
+				m_fRotationDest = CGeneral::LimitRadianAngle(-camOrientation);
+			} else
+#endif
 			m_fRotationDest = neededTurn;
 		}
 
@@ -1565,7 +1661,16 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 		return;
 	}
 
-	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && padUsed->GetSprint()) {
+	bool wantSprintZ = padUsed->GetSprint();
+#ifdef PSP
+	if (!wantSprintZ && pspQoL.autoSprint && !bIsDucking && !padUsed->GetTarget() && !m_pPointGunAt) {
+		float lx = (float)padUsed->GetPedWalkLeftRight();
+		float ly = (float)padUsed->GetPedWalkUpDown();
+		if (lx * lx + ly * ly > 108.0f * 108.0f)
+			wantSprintZ = true;
+	}
+#endif
+	if (!CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_HEAVY) && wantSprintZ) {
 		if (!m_pCurrentPhysSurface || (!m_pCurrentPhysSurface->bInfiniteMass || m_pCurrentPhysSurface->m_phy_flagA08))
 			m_nMoveState = PEDMOVE_SPRINT;
 	}
@@ -1802,7 +1907,11 @@ CPlayerPed::ProcessControl(void)
 		eWeaponType playerWeapon = FindPlayerPed()->GetWeapon()->m_eWeaponType;
 		if (playerWeapon == WEAPONTYPE_SNIPERRIFLE || playerWeapon == WEAPONTYPE_LASERSCOPE) {
 			DMAudio.PlayFrontEndSound(SOUND_WEAPON_SNIPER_SHOT_NO_ZOOM, 0);
-		} else if (playerWeapon == WEAPONTYPE_ROCKETLAUNCHER) {
+		} else if (playerWeapon == WEAPONTYPE_ROCKETLAUNCHER
+#ifdef PSP
+			&& !pspQoL.thirdPersonAim
+#endif
+		) {
 			DMAudio.PlayFrontEndSound(SOUND_WEAPON_ROCKET_SHOT_NO_ZOOM, 0);
 		}
 	}

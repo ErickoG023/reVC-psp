@@ -163,6 +163,17 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     )
 endif()
 
+if(PSP)
+    target_compile_options(librw PRIVATE
+        -G0
+        -ffast-math
+        -fsingle-precision-constant
+        -fno-asynchronous-unwind-tables
+        -fno-unwind-tables
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>
+    )
+endif()
+
 set_target_properties(librw
     PROPERTIES
         C_STANDARD 11

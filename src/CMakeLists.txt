@@ -146,14 +146,16 @@ if(PSP)
     target_compile_definitions(${EXECUTABLE} PRIVATE PSP_PORT _GNU_SOURCE)
     target_compile_options(${EXECUTABLE} PRIVATE
         -G0 -ffast-math -fsingle-precision-constant -fno-exceptions -fno-rtti
+        -fno-asynchronous-unwind-tables -fno-unwind-tables
         -fno-strict-aliasing -Wno-narrowing)
     target_link_libraries(${EXECUTABLE} PRIVATE
         pspgum_vfpu pspvfpu pspgu pspge pspdisplay pspctrl psppower psprtc
         pspvram pspfpu psputility pspaudio pspaudiocodec)
-    # memory guard in skel/psp/psp.cpp
+    # memory guard & silent-exit diagnostics in skel/psp/psp.cpp
     target_link_options(${EXECUTABLE} PRIVATE
-        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign
-        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr)
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign -Wl,--wrap=free
+        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr
+        -Wl,--wrap=abort -Wl,--wrap=exit -Wl,--wrap=__cxa_throw)
     if(REVC_PSP_LITE)
         set(PSP_TITLE "GTA Vice City - reVC PSP-1000")
         set(PSP_MEMSIZE 0)

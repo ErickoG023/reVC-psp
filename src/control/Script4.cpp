@@ -1545,6 +1545,15 @@ int8 CRunningScript::ProcessCommands900To999(int32 command)
 			str[i] = tolower(str[i]);
 		m_nIp += KEY_LENGTH_IN_SCRIPT;
 		strncpy(m_abScriptName, str, KEY_LENGTH_IN_SCRIPT);
+#ifdef PSP
+		if (m_bIsMissionScript || m_bMissionFlag || m_nIp >= SIZE_MAIN_SCRIPT) {
+			extern char pspActiveMissionName[12];
+			int k = 0;
+			for (; k < KEY_LENGTH_IN_SCRIPT && str[k] != '\0'; k++)
+				pspActiveMissionName[k] = (char)toupper((unsigned char)str[k]);
+			pspActiveMissionName[k] = '\0';
+		}
+#endif
 		return 0;
 	}
 	/*

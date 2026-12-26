@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "Camera.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "General.h"
 #include "Heli.h"
 #include "ModelIndices.h"
@@ -82,10 +85,43 @@ CProjectileInfo::AddProjectile(CEntity *entity, eWeaponType weapon, CVector pos,
 				vy += Max(0.0f, DotProduct(vecSpeed, entity->GetForward())) + Max(0.0f, DotProduct(vecSpeed, entity->GetUp()));
 			} else {
 				if (ped->IsPlayer()) {
-					matrix.GetForward() = TheCamera.Cams[TheCamera.ActiveCam].Front;
-					matrix.GetUp() = TheCamera.Cams[TheCamera.ActiveCam].Up;
-					matrix.GetRight() = CrossProduct(TheCamera.Cams[TheCamera.ActiveCam].Up, TheCamera.Cams[TheCamera.ActiveCam].Front);
-					matrix.GetPosition() = pos;
+#ifdef PSP
+					if (pspQoL.thirdPersonAim && !TheCamera.Using1stPersonWeaponMode()) {
+						CVector dir;
+						if (ped->m_pPointGunAt != nil) {
+							CVector tPos = ped->m_pPointGunAt->GetPosition();
+							if (ped->m_pPointGunAt->IsPed())
+								((CPed*)ped->m_pPointGunAt)->m_pedIK.GetComponentPosition(tPos, PED_MID);
+							dir = tPos - pos;
+						} else {
+							CVector raySrc, rayDst;
+							TheCamera.Find3rdPersonCamTargetVector(55.0f, pos, raySrc, rayDst);
+							dir = rayDst - pos;
+						}
+						if (dir.MagnitudeSqr() > 0.01f)
+							dir.Normalise();
+						else
+							dir = TheCamera.Cams[TheCamera.ActiveCam].Front;
+						CVector up(0.0f, 0.0f, 1.0f);
+						CVector right = CrossProduct(dir, up);
+						if (right.MagnitudeSqr() < 0.001f)
+							right = CVector(1.0f, 0.0f, 0.0f);
+						else
+							right.Normalise();
+						up = CrossProduct(right, dir);
+						up.Normalise();
+						matrix.GetForward() = dir;
+						matrix.GetRight() = right;
+						matrix.GetUp() = up;
+						matrix.GetPosition() = pos;
+					} else
+#endif
+					{
+						matrix.GetForward() = TheCamera.Cams[TheCamera.ActiveCam].Front;
+						matrix.GetUp() = TheCamera.Cams[TheCamera.ActiveCam].Up;
+						matrix.GetRight() = CrossProduct(TheCamera.Cams[TheCamera.ActiveCam].Up, TheCamera.Cams[TheCamera.ActiveCam].Front);
+						matrix.GetPosition() = pos;
+					}
 				} else if (ped->m_pSeekTarget != nil) {
 					float ry = CGeneral::GetRadianAngleBetweenPoints(1.0f, ped->m_pSeekTarget->GetPosition().z, 1.0f, pos.z);
 					float rz = Atan2(-ped->GetForward().x, ped->GetForward().y);

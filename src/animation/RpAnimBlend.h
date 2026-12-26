@@ -47,5 +47,8 @@ void FrameUpdateCallBackOffscreen(AnimBlendFrameData *frame, void *arg);
 
 void FrameUpdateCallBackNonSkinnedCompressed(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackSkinnedCompressed(AnimBlendFrameData *frame, void *arg);
+#ifdef PSP
+void FrameUpdateCallBackOffscreenCompressed(AnimBlendFrameData *frame, void *arg);
+#endif
 
 #endif // __GTA_RPANIMBLEND_H__

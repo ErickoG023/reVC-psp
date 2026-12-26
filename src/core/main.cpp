@@ -1570,6 +1570,14 @@ RenderEffects(void)
 #endif
 	LAP(13);
 	CParticle::Render();
+#ifdef PSP
+	{
+		unsigned int pspPartUs = pspTimeUs() - pspFx0;
+		pspPerfAccum.fxPart += pspPartUs;
+		pspPerfAccum.rFx += pspPartUs;
+		pspFx0 = pspTimeUs();
+	}
+#endif
 	LAP(14);
 #undef LAP
 	CPacManPickups::Render();
@@ -1835,6 +1843,9 @@ Idle(void *arg)
 		return;
 
 	PUSH_MEMID(MEMID_RENDER);
+#ifdef PSP
+	unsigned int pspFrame2dUs = 0;
+#endif
 
 	if(!FrontEndMenuManager.m_bMenuActive && TheCamera.GetScreenFadeStatus() != FADE_2)
 	{
@@ -1865,6 +1876,7 @@ Idle(void *arg)
 		{
 			uint32 pspVisUs = sceKernelGetSystemTimeLow() - pspRl0;
 			pspProf[30] += pspVisUs;	// (spike log only)
+			pspPerfAccum.vTotal += pspVisUs;
 #ifndef N3DS
 			rw::psp::frameRecordVisUs(pspVisUs);
 #endif
@@ -1884,7 +1896,11 @@ Idle(void *arg)
 #endif
 #ifdef PSP
 		// Exclude DoRWStuffStartOfFrame_Horizon()'s presentPending() GE/vblank wait from Fx:
-		pspPerfAccum.rFx += pspTimeUs() - pspPre0;
+		{
+			unsigned int pspPreUs = pspTimeUs() - pspPre0;
+			pspPerfAccum.fxPre += pspPreUs;
+			pspPerfAccum.rFx += pspPreUs;
+		}
 #endif
 		tbEndTimer("PreRender");
 		PROF_END(1);
@@ -1948,7 +1964,11 @@ Idle(void *arg)
 		TheCamera.RenderMotionBlur();
 		tbEndTimer("RenderMotionBlur");
 #ifdef PSP
-		pspPerfAccum.rFx += pspTimeUs() - pspMb0;
+		{
+			unsigned int pspMbUs = pspTimeUs() - pspMb0;
+			pspPerfAccum.fxBlur += pspMbUs;
+			pspPerfAccum.rFx += pspMbUs;
+		}
 		{ unsigned int t_ = sceKernelGetSystemTimeLow(); pspProf[24] += t_ - pspProfT; pspProfT = t_; }
 #endif
 
@@ -1957,7 +1977,9 @@ Idle(void *arg)
 		{
 			unsigned int psp2d0 = pspTimeUs();
 			pspRender2dStuff();
-			pspPerfAccum.r2D += pspTimeUs() - psp2d0;
+			unsigned int psp2dDt = pspTimeUs() - psp2d0;
+			pspFrame2dUs += psp2dDt;
+			pspPerfAccum.r2D += psp2dDt;
 		}
 #else
 		Render2dStuff();
@@ -2003,7 +2025,13 @@ Idle(void *arg)
 	Render2dStuffAfterFade();
 	tbEndTimer("Render2dStuff-Fade");
 #ifdef PSP
-	pspPerfAccum.r2D += pspTimeUs() - pspPost2d0;
+	{
+		unsigned int pspPost2dDt = pspTimeUs() - pspPost2d0;
+		pspFrame2dUs += pspPost2dDt;
+		pspPerfAccum.r2D += pspPost2dDt;
+		if (pspFrame2dUs > pspPerfAccum.mx2D)
+			pspPerfAccum.mx2D = pspFrame2dUs;
+	}
 #endif
 	// CCredits::Render(); // They added it to function above and also forgot it here
 #ifdef XBOX_MESSAGE_SCREEN

@@ -18,6 +18,7 @@
 #include "MBlur.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include "CutsceneMgr.h"
 #endif
 #include "postfx.h"
 
@@ -476,8 +477,18 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 		if(pspTune.colourFilter >= 2)
 			Ps2ColourFilter(cam, r, g, b, pspTune.colourFilter == 3);
 #ifndef N3DS
-		if(BlurOn)
-			rw::psp::neonBloom(24);
+		if(BlurOn && !CCutsceneMgr::IsRunning()){
+			if(pspEnhancedLightsMenu){
+				int skyLum = (CTimeCycle::GetSkyBottomRed() + CTimeCycle::GetSkyBottomGreen() + CTimeCycle::GetSkyBottomBlue()) / 3;
+				float nightT = (skyLum <= 35) ? 1.0f : ((skyLum >= 90) ? 0.0f : ((90.0f - (float)skyLum) * (1.0f / 55.0f)));
+				float nightAlpha = (pspTune.colourFilter == 3) ? 32.0f : 40.0f;
+				int32 bAlpha = (int32)(18.0f + (nightAlpha - 18.0f) * nightT + 0.5f);
+				uint8 bThresh = (uint8)(148.0f - 40.0f * nightT + 0.5f);
+				rw::psp::neonBloom(bAlpha, bThresh);
+			}else{
+				rw::psp::neonBloom(24, 0x3Au);
+			}
+		}
 #endif
 		return;
 	}

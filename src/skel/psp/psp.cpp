@@ -301,7 +301,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// halfRateHud
 	1,	// fpsCounter
 	0,	// colourFilter (0 = pure neutral 1:1 output for PSP-2000 LCD)
-	1,	// motionBlur
+	0,	// motionBlur (0 = OFF by default; toggle SPEED or PS2 in Graphics menu)
 	1,	// dynamicLod
 	90.0f,	// fgDrawDist
 	250.0f,	// lodDrawDist
@@ -334,7 +334,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// halfRateHud
 	1,	// fpsCounter
 	0,	// colourFilter (0 = pure neutral 1:1 output for PSP-2000 LCD)
-	1,	// motionBlur
+	0,	// motionBlur (0 = OFF by default; toggle SPEED or PS2 in Graphics menu)
 	0,	// dynamicLod
 	160.0f,	// fgDrawDist (max detailed non-LOD buildings/props/cutouts at t=1)
 	580.0f,	// lodDrawDist (max low-poly LOD_* cross-bay skyline & distant 2dfx coronas at t=1)
@@ -363,15 +363,110 @@ float pspActivePedDist = 78.0f;
 float pspDynFgLodScale = 1.0f;
 float pspPropCullPx = 4.5f;
 signed char pspDynamicFogMenu = 1;
-signed char pspFogPresetMenu = 3;	// 0=LOW (200m), 1=MEDIUM (280m), 2=HIGH (360m), 3=DYNAMIC (default)
+signed char pspFogPresetMenu = 3;	// 0=LOW, 1=MEDIUM, 2=HIGH, 3=DYNAMIC (default), 4=PS2, 5=PC
 signed char pspFpsLimitMenu = 0;	// 0=30 FPS (default), 1=20 FPS
 signed char pspFpsCounterMenu = 0;	// 0=OFF (default), 1=ON
+signed char pspCarReflMenu = 0;		// 0=OFF (default), 1=ON (24 m envmap + specular)
+signed char pspColourFilterMenu = 0;	// 0=OFF (default), 1=VCS, 2=PS2
+signed char pspTrailsMenu = 0;		// 0=OFF (default), 1=SPEED, 2=PS2
+signed char pspLodLightsMenu = 1;	// 0=OFF, 1=ON (default: clean-room 2DFX LOD lights)
+signed char pspEnhancedLightsMenu = 1;	// 0=OFF, 1=ON (default: night contrast, bloom, headlights & shadows)
+PspQoL pspQoL = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static float s_pspBlurAmount = 0.0f;
+
+void
+pspResetQoLDefaults(void)
+{
+	memset(&pspQoL, 0, sizeof(pspQoL));
+}
+
+void
+pspApplyCarReflectionsImmediate(int on)
+{
+	int en = on ? 1 : 0;
+	pspTune.carReflections = en;
+#ifndef N3DS
+	if(rw::psp::envMapEnabled != en){
+		rw::psp::envMapEnabled = en;
+		rw::psp::invalidateBake();
+	}
+#endif
+}
+
+void
+pspApplyColourFilterImmediate(int mode)
+{
+	if(mode < 0) mode = 0;
+	if(mode > 2) mode = 2;
+	pspTune.colourFilter = (mode == 2) ? 3 : (mode == 1 ? 2 : 0);
+}
+
+void
+pspApplyTrailsImmediate(int mode)
+{
+	if(mode < 0) mode = 0;
+	if(mode > 2) mode = 2;
+	pspTune.motionBlur = mode;
+#ifndef N3DS
+	if(mode == 0){
+		s_pspBlurAmount = 0.0f;
+		rw::psp::resetMotionBlur();
+	}
+#endif
+}
+
+void
+pspApplyLodLightsImmediate(int on)
+{
+	pspLodLightsMenu = on ? 1 : 0;
+}
+
+void
+pspApplyEnhancedLightsImmediate(int on)
+{
+	pspEnhancedLightsMenu = on ? 1 : 0;
+}
+
+static void
+pspSyncVisualMenuToTune(void)
+{
+	pspFogPresetMenu = Clamp((int)pspFogPresetMenu, 0, 5);
+	pspApplyFogPresetImmediate((int)pspFogPresetMenu);
+	pspFpsLimitMenu = (pspFpsLimitMenu == 1) ? 1 : 0;
+	pspTune.fpsTarget = (pspFpsLimitMenu == 1) ? 20 : 30;
+	pspFpsCounterMenu = pspFpsCounterMenu ? 1 : 0;
+	pspHudFpsVisible = pspFpsCounterMenu ? 1 : 0;
+	pspTune.showFps = pspHudFpsVisible;
+	pspCarReflMenu = pspCarReflMenu ? 1 : 0;
+	pspApplyCarReflectionsImmediate((int)pspCarReflMenu);
+	pspColourFilterMenu = Clamp((int)pspColourFilterMenu, 0, 2);
+	pspApplyColourFilterImmediate((int)pspColourFilterMenu);
+	pspTrailsMenu = Clamp((int)pspTrailsMenu, 0, 2);
+	pspApplyTrailsImmediate((int)pspTrailsMenu);
+	pspLodLightsMenu = pspLodLightsMenu ? 1 : 0;
+	pspApplyLodLightsImmediate((int)pspLodLightsMenu);
+	pspEnhancedLightsMenu = pspEnhancedLightsMenu ? 1 : 0;
+	pspApplyEnhancedLightsImmediate((int)pspEnhancedLightsMenu);
+	pspQoL.autoAim     = pspQoL.autoAim ? 1 : 0;
+	pspQoL.aimSens     = Clamp((int)pspQoL.aimSens, 0, 2);
+	pspQoL.keepWeapons = pspQoL.keepWeapons ? 1 : 0;
+	pspQoL.quickCam    = pspQoL.quickCam ? 1 : 0;
+	pspQoL.carCam      = pspQoL.carCam ? 1 : 0;
+	pspQoL.noCamShake  = pspQoL.noCamShake ? 1 : 0;
+	pspQoL.bikeGrip    = pspQoL.bikeGrip ? 1 : 0;
+	pspQoL.autoFlip    = pspQoL.autoFlip ? 1 : 0;
+	pspQoL.autoSprint  = pspQoL.autoSprint ? 1 : 0;
+	pspQoL.radarZoom      = pspQoL.radarZoom ? 1 : 0;
+	pspQoL.keepRadio      = pspQoL.keepRadio ? 1 : 0;
+	pspQoL.thirdPersonAim = pspQoL.thirdPersonAim ? 1 : 0;
+	pspQoL.moveHeavyWeap  = pspQoL.moveHeavyWeap ? 1 : 0;
+}
 
 void
 pspApplyFogPresetImmediate(int preset)
 {
 	if(preset < 0) preset = 0;
-	if(preset > 3) preset = 3;
+	if(preset > 5) preset = 5;
 	pspDynamicFogMenu = (preset == 3) ? 1 : 0;
 	pspTune.dynamicFog = pspDynamicFogMenu;
 	float fgMax = Max(160.0f, pspTune.fgDrawDist);
@@ -385,23 +480,49 @@ pspApplyFogPresetImmediate(int preset)
 		pspDynFgLodScale = pspActiveFgDist / fgMax;
 		pspPropCullPx = 6.0f;
 	}else if(preset == 1){
-		pspActiveFgDist = 130.0f;
-		pspActiveLodDist = 280.0f;
-		pspActiveVehDist = 85.0f;
-		pspActivePedDist = 62.0f;
+		// VCS-style MEDIUM: far skyline/fog horizon (380 m) decoupled from close HD->LOD swap (95 m)
+		pspActiveFgDist = 95.0f;
+		pspActiveLodDist = 380.0f;
+		pspActiveVehDist = 78.0f;
+		pspActivePedDist = 56.0f;
 		pspDynDensity = 0.90f;
-		pspDynDrawDistance = 290.0f;
+		pspDynDrawDistance = 390.0f;
+		pspDynHorizonT = 0.50f;
 		pspDynFgLodScale = pspActiveFgDist / fgMax;
-		pspPropCullPx = 5.2f;
+		pspPropCullPx = 6.2f;
 	}else if(preset == 2){
-		pspActiveFgDist = 155.0f;
-		pspActiveLodDist = 360.0f;
-		pspActiveVehDist = 100.0f;
-		pspActivePedDist = 74.0f;
+		// HIGH: full foreground detail (160 m) + extended 420 m horizon (matches safe aerial cap)
+		pspActiveFgDist = 160.0f;
+		pspActiveLodDist = 420.0f;
+		pspActiveVehDist = 105.0f;
+		pspActivePedDist = 78.0f;
 		pspDynDensity = 1.0f;
-		pspDynDrawDistance = 370.0f;
+		pspDynDrawDistance = 430.0f;
+		pspDynHorizonT = 1.0f;
 		pspDynFgLodScale = pspActiveFgDist / fgMax;
-		pspPropCullPx = 4.5f;
+		pspPropCullPx = 4.0f;
+	}else if(preset == 4){
+		// PS2: authentic 580 m skyline + timecyc.dat close-starting atmospheric fog
+		pspActiveFgDist = 160.0f;
+		pspActiveLodDist = 580.0f;
+		pspActiveVehDist = 105.0f;
+		pspActivePedDist = 78.0f;
+		pspDynDensity = 1.0f;
+		pspDynDrawDistance = 590.0f;
+		pspDynHorizonT = 1.0f;
+		pspDynFgLodScale = pspActiveFgDist / fgMax;
+		pspPropCullPx = 4.0f;
+	}else if(preset == 5){
+		// PC: maximum safe 720 m skyline (16-bit Z-safe with nearClip=1.25f) + 195 m FG + crisp fog
+		pspActiveFgDist = 195.0f;
+		pspActiveLodDist = 720.0f;
+		pspActiveVehDist = 120.0f;
+		pspActivePedDist = 85.0f;
+		pspDynDensity = 1.0f;
+		pspDynDrawDistance = 730.0f;
+		pspDynHorizonT = 1.0f;
+		pspDynFgLodScale = pspActiveFgDist / fgMax;
+		pspPropCullPx = 3.0f;
 	}else{
 		pspDynDrawDistance = pspActiveLodDist + 10.0f;
 	}
@@ -416,104 +537,9 @@ pspUsToTenths(uint32 us, uint32 div)
 
 static int pspCrashModRes = -1;
 static int pspCrashStatus = -1;
-
-void
-pspPerfLogTick(void)
-{
-#ifndef N3DS
-	static SceUID perfFd = -1;
-	static uint32 totalFrames = 0;
-	totalFrames++;
-	pspPerfAccum.rTotal += rw::psp::lastFrameRenderUs;
-	pspPerfAccum.rGeWait += rw::psp::lastFrameGeWaitUs;
-	if(++pspPerfAccum.frames < 120u)
-		return;
-	if(perfFd < 0){
-		perfFd = sceIoOpen("psp_perf.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-		if(perfFd >= 0){
-			char hdr[96];
-			int hlen = snprintf(hdr, sizeof(hdr), "CC:%s(mod=0x%08x,st=0x%08x) LOG:ms0:/psp_crash.log\n",
-				(pspCrashModRes >= 0 && pspCrashStatus >= 0) ? "OK" : "ERR",
-				(unsigned)pspCrashModRes, (unsigned)pspCrashStatus);
-			if(hlen > 0)
-				sceIoWrite(perfFd, hdr, hlen);
-		}
-	}
-	if(perfFd >= 0){
-		// Avg tenths of a millisecond over 120 frames: us / (120 * 100) = us / 12000
-		uint32 n = pspPerfAccum.frames;
-		uint32 div = n * 100u;
-		uint32 sub = pspPerfAccum.lWorld + pspPerfAccum.lCars + pspPerfAccum.lPeds +
-		             pspPerfAccum.lCam + pspPerfAccum.lAudio +
-		             pspPerfAccum.lStream + pspPerfAccum.lScript +
-		             pspPerfAccum.lPart + pspPerfAccum.lCorona;
-		uint32 lotUs = pspPerfAccum.lTotal > sub ? pspPerfAccum.lTotal - sub : 0u;
-		uint32 lw  = pspUsToTenths(pspPerfAccum.lWorld, div);
-		uint32 lc  = pspUsToTenths(pspPerfAccum.lCars, div);
-		uint32 lp  = pspUsToTenths(pspPerfAccum.lPeds, div);
-		uint32 lm  = pspUsToTenths(pspPerfAccum.lCam, div);
-		uint32 la  = pspUsToTenths(pspPerfAccum.lAudio, div);
-		uint32 lst = pspUsToTenths(pspPerfAccum.lStream, div);
-		uint32 lsc = pspUsToTenths(pspPerfAccum.lScript, div);
-		uint32 lpt = pspUsToTenths(pspPerfAccum.lPart, div);
-		uint32 lco = pspUsToTenths(pspPerfAccum.lCorona, div);
-		uint32 lot = pspUsToTenths(lotUs, div);
-		uint32 lrn = pspUsToTenths(pspPerfAccum.lCpuRun, div);
-		uint32 rr  = pspUsToTenths(pspPerfAccum.rRoads, div);
-		uint32 rb  = pspUsToTenths(pspPerfAccum.rBldg, div);
-		uint32 rc  = pspUsToTenths(pspPerfAccum.rCut, div);
-		uint32 rfd = pspUsToTenths(pspPerfAccum.rFade, div);
-		uint32 rwt = pspUsToTenths(pspPerfAccum.rWater, div);
-		uint32 rsh = pspUsToTenths(pspPerfAccum.rShad, div);
-		uint32 rcr = pspUsToTenths(pspPerfAccum.rCorona, div);
-		uint32 rfx = pspUsToTenths(pspPerfAccum.rFx, div);
-		uint32 r2  = pspUsToTenths(pspPerfAccum.r2D, div);
-		uint32 r10 = pspUsToTenths(pspPerfAccum.rTotal, div);
-		uint32 g10 = pspUsToTenths(pspPerfAccum.rGeWait, div);
-		uint32 l10 = pspUsToTenths(pspPerfAccum.lTotal, div);
-		int fps10 = (int)(pspHudFps * 10.0f + 0.5f);
-		int v10 = (int)(rw::psp::cpuVisMs * 10.0f + 0.5f);
-		extern int pspFreeHeapKB(void);
-		int freeHeapKB = pspFreeHeapKB();
-		char buf[352];
-		int len = snprintf(buf, sizeof(buf),
-			"F:%u FPS:%d.%d L:%u.%u(W:%u.%u Ca:%u.%u P:%u.%u Cm:%u.%u A:%u.%u St:%u.%u Sc:%u.%u Pt:%u.%u Co:%u.%u Ot:%u.%u Rn:%u.%u) V:%d.%d R:%u.%u(Rd:%u.%u Bl:%u.%u Ct:%u.%u Fd:%u.%u Wt:%u.%u Sh:%u.%u Cr:%u.%u Fx:%u.%u 2D:%u.%u) G:%u.%u H:%d\n",
-			(unsigned)totalFrames,
-			fps10/10, fps10%10,
-			(unsigned)(l10/10), (unsigned)(l10%10),
-			(unsigned)(lw/10),  (unsigned)(lw%10),
-			(unsigned)(lc/10),  (unsigned)(lc%10),
-			(unsigned)(lp/10),  (unsigned)(lp%10),
-			(unsigned)(lm/10),  (unsigned)(lm%10),
-			(unsigned)(la/10),  (unsigned)(la%10),
-			(unsigned)(lst/10), (unsigned)(lst%10),
-			(unsigned)(lsc/10), (unsigned)(lsc%10),
-			(unsigned)(lpt/10), (unsigned)(lpt%10),
-			(unsigned)(lco/10), (unsigned)(lco%10),
-			(unsigned)(lot/10), (unsigned)(lot%10),
-			(unsigned)(lrn/10), (unsigned)(lrn%10),
-			v10/10, v10%10,
-			(unsigned)(r10/10), (unsigned)(r10%10),
-			(unsigned)(rr/10),  (unsigned)(rr%10),
-			(unsigned)(rb/10),  (unsigned)(rb%10),
-			(unsigned)(rc/10),  (unsigned)(rc%10),
-			(unsigned)(rfd/10), (unsigned)(rfd%10),
-			(unsigned)(rwt/10), (unsigned)(rwt%10),
-			(unsigned)(rsh/10), (unsigned)(rsh%10),
-			(unsigned)(rcr/10), (unsigned)(rcr%10),
-			(unsigned)(rfx/10), (unsigned)(rfx%10),
-			(unsigned)(r2/10),  (unsigned)(r2%10),
-			(unsigned)(g10/10), (unsigned)(g10%10),
-			freeHeapKB);
-		if(len > 0){
-			if(len >= (int)sizeof(buf))
-				len = (int)sizeof(buf) - 1;
-			sceIoWrite(perfFd, buf, len);
-		}
-	}
-	memset(&pspPerfAccum, 0, sizeof(pspPerfAccum));
-#endif
-}
+static volatile int pspCdThread = -1;
+static uint32 pspVblThrottleUs = 0;
+static uint32 pspLastThrottleUs = 0;
 
 // streamed models get what's left after audio
 static int pspHeapTotalKB;
@@ -542,10 +568,10 @@ pspStreamingBudget(void)
 		budget = 12*1024*1024;
 #endif
 #ifndef N3DS
-	// Cap streaming at 20 MB on PSP-2000 so >= 18-20 MB of contiguous heap stays free
-	// for librw, swizzled mipmaps, and aerial island-crossing bursts without fragmentation.
-	if(budget > 20*1024*1024)
-		budget = 20*1024*1024;
+	// Cap streaming at 18 MB (18,432 KB) on PSP-2000 so instantiated RW buffers
+	// and the 1 MB emergencyReserve always fit with contiguous heap headroom.
+	if(budget > 18*1024*1024)
+		budget = 18*1024*1024;
 #endif
 	return budget;
 }
@@ -815,6 +841,9 @@ pspLoadTune(void)
 	pspFpsLimitMenu = (pspTune.fpsTarget == 20) ? 1 : 0;
 	pspDynamicFogMenu = pspTune.dynamicFog ? 1 : 0;
 	pspFogPresetMenu = pspTune.dynamicFog ? 3 : 2;
+	pspCarReflMenu = pspTune.carReflections ? 1 : 0;
+	pspColourFilterMenu = (pspTune.colourFilter == 3) ? 2 : (pspTune.colourFilter == 2 ? 1 : 0);
+	pspTrailsMenu = Clamp(pspTune.motionBlur, 0, 2);
 	bool limited = false;
 #ifdef PSP_LITE
 	// The PSP-1000 has 14 MB for the game: a settings file from the PSP-2000/3000
@@ -873,6 +902,7 @@ pspLoadTune(void)
 	pspApplyHeapLimit(pspHeapLimitKB);
 	gPspDefaultNear = pspTune.nearClip;
 	rw::psp::envMapEnabled = pspTune.carReflections;
+	rw::psp::altDefaultRenderCB = (rw::Atomic::RenderCB)AtomicDefaultRenderCallBack;
 	if(pspVectorUnit){
 		int bad = rw::matrixVfpuSelfTest();
 		char b2[96];
@@ -1023,6 +1053,8 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Pools.h"
 #include "Renderer.h"
 #include "ModelInfo.h"
+#include "TxdStore.h"
+#include "AnimManager.h"
 #include "GenericGameStorage.h"
 #include "Population.h"
 #include "Skidmarks.h"
@@ -1043,11 +1075,47 @@ void *__real_malloc(size_t size);
 void *__real_calloc(size_t n, size_t size);
 void *__real_realloc(void *p, size_t size);
 void *__real_memalign(size_t align, size_t size);
+void __real_free(void *p);
+#ifndef N3DS
+void __real_abort(void) __attribute__((noreturn));
+void __real_exit(int status) __attribute__((noreturn));
+void __real___cxa_throw(void *obj, void *tinfo, void (*dest)(void*)) __attribute__((noreturn));
+#endif
 }
 
 static void *emergencyReserve;
 static volatile int memFailures;
 static int batches;	// model batches unloaded for failed allocations this frame
+static volatile int pspCachedFreeKB = -1;
+static volatile int pspCachedLargestKB = -1;
+static volatile int pspInRealMalloc;
+static volatile uint32 pspHeapFreeOps;
+static volatile uint32 pspLastFlushAllocOps;
+static volatile uint32 pspLastFlushFreeOps;
+static uint32 pspLg2mPass;
+static uint32 pspLg2mFail;
+static int pspMinFreeHeapKB = 0x7FFFFFFF;
+extern volatile int pspLastLap;
+extern volatile const char *pspStep;
+int pspFreeHeapKB(void);
+int pspLargestFreeKB(int capKB);
+#ifndef N3DS
+static void pspProbeFreeHoles(int top3[3], int *outCnt64, int *outTotalGaps);
+#endif
+
+#ifndef N3DS
+static void
+pspCrashAppendRaw(const char *s, int len)
+{
+	if(s == nil || len <= 0)
+		return;
+	SceUID fd = sceIoOpen("ms0:/psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+	if(fd >= 0){
+		sceIoWrite(fd, s, len);
+		sceIoClose(fd);
+	}
+}
+#endif
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)
 #define MIN_FREE_KB (1536)
@@ -1094,18 +1162,23 @@ memFailed(size_t size, int attempt)
 		while(sz > 1024u && bkt < 20u){ sz >>= 1; bkt++; }
 		if((loggedBuckets & (1u << bkt)) == 0){
 			loggedBuckets |= (1u << bkt);
-			char lb[160];
-			int ll = snprintf(lb, sizeof(lb), "ALLOC_FAIL: %u bytes, lastLap %d, stream %u/%u KB\n",
+			int freeKB = pspCachedFreeKB;
+			int largestKB = pspCachedLargestKB;
+			int hTop[3] = { 0, 0, 0 }, hCnt64 = 0, hGaps = 0;
+			if(pspInRealMalloc == 0 && pspHeapTotalKB > 0 && (pspMainThread < 0 || sceKernelGetThreadId() == pspMainThread)){
+				freeKB = pspFreeHeapKB();
+				largestKB = pspLargestFreeKB(8192);
+				pspProbeFreeHoles(hTop, &hCnt64, &hGaps);
+			}
+			char lb[312];
+			int ll = snprintf(lb, sizeof(lb),
+				"ALLOC_FAIL: %u bytes, lastLap %d, stream %u/%u KB, freeKB %d, largestKB %d, holes[%d/%d/%d >=64:%d n:%d], ms:%s\n",
 				(unsigned)size, pspLastLap,
 				(unsigned)(CStreaming::ms_memoryUsed/1024),
-				(unsigned)(CStreaming::ms_memoryAvailable/1024));
-			if(ll > 0){
-				SceUID fd = sceIoOpen("ms0:/psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
-				if(fd >= 0){
-					sceIoWrite(fd, lb, ll);
-					sceIoClose(fd);
-				}
-			}
+				(unsigned)(CStreaming::ms_memoryAvailable/1024),
+				freeKB, largestKB, hTop[0], hTop[1], hTop[2], hCnt64, hGaps,
+				pspActiveMissionName[0] ? pspActiveMissionName : "-");
+			pspCrashAppendRaw(lb, ll);
 		}
 	}
 #endif
@@ -1175,10 +1248,15 @@ __wrap_malloc(size_t size)
 {
 	pspTrackAlloc(size);
 	pspAllocDepth++;
+	pspInRealMalloc++;
 	void *p = __real_malloc(size);
-	pspAllocDepth--;
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	pspInRealMalloc--;
+	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++){
+		pspInRealMalloc++;
 		p = __real_malloc(size);
+		pspInRealMalloc--;
+	}
+	pspAllocDepth--;
 	return p;
 }
 
@@ -1187,9 +1265,16 @@ __wrap_calloc(size_t n, size_t size)
 {
 	size_t total = n * size;
 	pspTrackAlloc(total);
+	pspAllocDepth++;
+	pspInRealMalloc++;
 	void *p = __real_calloc(n, size);
-	for(int k = 0; p == nil && total && k < 16 && memFailed(total, k); k++)
+	pspInRealMalloc--;
+	for(int k = 0; p == nil && total && k < 16 && memFailed(total, k); k++){
+		pspInRealMalloc++;
 		p = __real_calloc(n, size);
+		pspInRealMalloc--;
+	}
+	pspAllocDepth--;
 	return p;
 }
 
@@ -1197,9 +1282,16 @@ extern "C" void*
 __wrap_realloc(void *ptr, size_t size)
 {
 	pspTrackAlloc(size);
+	pspAllocDepth++;
+	pspInRealMalloc++;
 	void *p = __real_realloc(ptr, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	pspInRealMalloc--;
+	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++){
+		pspInRealMalloc++;
 		p = __real_realloc(ptr, size);
+		pspInRealMalloc--;
+	}
+	pspAllocDepth--;
 	return p;
 }
 
@@ -1207,11 +1299,86 @@ extern "C" void*
 __wrap_memalign(size_t align, size_t size)
 {
 	pspTrackAlloc(size);
+	pspAllocDepth++;
+	pspInRealMalloc++;
 	void *p = __real_memalign(align, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	pspInRealMalloc--;
+	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++){
+		pspInRealMalloc++;
 		p = __real_memalign(align, size);
+		pspInRealMalloc--;
+	}
+	pspAllocDepth--;
 	return p;
 }
+
+extern "C" void
+__wrap_free(void *ptr)
+{
+	if(ptr){
+		pspHeapFreeOps++;
+		pspAllocDepth++;
+		pspInRealMalloc++;
+		__real_free(ptr);
+		pspInRealMalloc--;
+		pspAllocDepth--;
+	}else
+		__real_free(nil);
+}
+
+#ifndef N3DS
+static volatile uint32 pspExitLogMask;
+
+static void
+pspLogSilentExit(const char *kind, uint32 bit, int code, uintptr ra)
+{
+	unsigned int intr = sceKernelCpuSuspendIntr();
+	bool already = (pspExitLogMask & bit) != 0;
+	pspExitLogMask |= bit;
+	sceKernelCpuResumeIntr(intr);
+	if(already)
+		return;
+	int freeKB = pspCachedFreeKB;
+	int largestKB = pspCachedLargestKB;
+	if(pspInRealMalloc == 0 && pspHeapTotalKB > 0 && (pspMainThread < 0 || sceKernelGetThreadId() == pspMainThread)){
+		freeKB = pspFreeHeapKB();
+		largestKB = pspLargestFreeKB(8192);
+	}
+	const char *step = (const char*)pspStep;
+	if(step == nil)
+		step = "";
+	char buf[320];
+	int len = snprintf(buf, sizeof(buf),
+		"%s(%d): lastLap %d, gameState %d, step '%s', ra 0x%08x, stream %u/%u KB, freeKB %d, largestKB %d\n",
+		kind, code, pspLastLap, (int)gGameState, step, (unsigned)ra,
+		(unsigned)(CStreaming::ms_memoryUsed/1024),
+		(unsigned)(CStreaming::ms_memoryAvailable/1024),
+		freeKB, largestKB);
+	pspCrashAppendRaw(buf, len);
+	sceKernelDelayThread(50000);
+}
+
+extern "C" void
+__wrap_abort(void)
+{
+	pspLogSilentExit("ABORT", 1u << 0, 0, (uintptr)__builtin_return_address(0));
+	__real_abort();
+}
+
+extern "C" void
+__wrap_exit(int status)
+{
+	pspLogSilentExit("EXIT", 1u << 1, status, (uintptr)__builtin_return_address(0));
+	__real_exit(status);
+}
+
+extern "C" void
+__wrap___cxa_throw(void *obj, void *tinfo, void (*dest)(void*))
+{
+	pspLogSilentExit("THROW", 1u << 2, 0, (uintptr)__builtin_return_address(0));
+	__real___cxa_throw(obj, tinfo, dest);
+}
+#endif
 
 int
 pspApplyHeapLimit(int kb)
@@ -1238,7 +1405,9 @@ int
 pspFreeHeapKB(void)
 {
 	struct mallinfo mi = mallinfo();
-	return pspHeapTotalKB - (int)(mi.uordblks/1024);
+	int freeKB = pspHeapTotalKB - (int)(mi.uordblks/1024);
+	pspCachedFreeKB = freeKB;
+	return freeKB;
 }
 
 
@@ -1247,8 +1416,47 @@ pspFreeHeapKB(void)
 // is stuck and write the log out at once; a GE that has been busy for
 // seconds is cancelled so the game can go on.
 volatile int pspLastLap = -1;
+volatile int pspPrevLap = -1;
 volatile uint32 pspFramesDone;
+bool pspMissionSelectorUsed;
+char pspActiveMissionName[12];
+volatile unsigned int pspMissionLaunchGraceUntil;
+
+void
+pspLogMissionLaunch(int id, const char *scriptName, int barriersRemoved)
+{
+	if(scriptName && scriptName[0]){
+		strncpy(pspActiveMissionName, scriptName, sizeof(pspActiveMissionName) - 1);
+		pspActiveMissionName[sizeof(pspActiveMissionName) - 1] = '\0';
+	}else{
+		pspActiveMissionName[0] = '\0';
+	}
 #ifndef N3DS
+	pspMissionLaunchGraceUntil = (unsigned int)(sceKernelGetSystemTimeLow() + 12000000u);
+	int freeKB = pspHeapTotalKB > 0 ? pspFreeHeapKB() : pspCachedFreeKB;
+	char b[192];
+	int len = snprintf(b, sizeof(b),
+		"MS_LAUNCH: id=%d name=%s barriers=%d freeKB=%d stream=%u/%u KB\n",
+		id, pspActiveMissionName[0] ? pspActiveMissionName : "-", barriersRemoved,
+		freeKB,
+		(unsigned)(CStreaming::ms_memoryUsed / 1024u),
+		(unsigned)(CStreaming::ms_memoryAvailable / 1024u));
+	if(len > 0){
+		if(len >= (int)sizeof(b)) len = (int)sizeof(b) - 1;
+		pspCrashAppendRaw(b, len);
+	}
+#else
+	(void)id; (void)barriersRemoved;
+#endif
+}
+#ifndef N3DS
+static inline bool
+pspValidUserPtr(const void *p, uintptr alignMask = 3u)
+{
+	uintptr a = (uintptr)p;
+	return a >= 0x08800000u && a < 0x0C000000u && (a & alignMask) == 0u;
+}
+
 static int
 watchdogMain(SceSize, void*)
 {
@@ -1256,7 +1464,8 @@ watchdogMain(SceSize, void*)
 	for(;;){
 		sceKernelDelayThread(500000);
 		uint32 now = sceKernelGetSystemTimeLow();
-		if(pspFramesDone != lastFrames || gGameState < GS_INIT_FRONTEND){
+		bool inLaunchGrace = (pspMissionLaunchGraceUntil != 0u && (int32)(pspMissionLaunchGraceUntil - now) > 0);
+		if(pspFramesDone != lastFrames || gGameState < GS_INIT_FRONTEND || rw::psp::inSystemDialog || inLaunchGrace){
 			lastFrames = pspFramesDone;
 			stuckSince = now;
 			lastReport = 0;
@@ -1274,12 +1483,67 @@ watchdogMain(SceSize, void*)
 		// (nothing here may wait for a lock the main thread could hold:
 		// no malloc/mallinfo, no log lock for more than a moment)
 		pspLogTryFlush();
-		char b[320];
-		snprintf(b, sizeof(b), "FREEZE: no frame for %u s (game state %d), last part %d, main thread status %x wait type %x id %x, "
-			"waiting for the GE %u ms, inside the allocator %d, models requested %d, allocation failures %d, stream %u/%u KB\n",
-			(unsigned)(stuck/1000000), (int)gGameState, pspLastLap, ti.status, ti.waitType, (unsigned)ti.waitId,
-			ge ? (unsigned)((now - ge)/1000) : 0, (int)pspAllocDepth, (int)CStreaming::ms_numModelsRequested, (int)memFailures,
-			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024));
+		int px = 0, py = 0, pz = 0, inVeh = 0;
+		{
+			uint8 pif = CWorld::PlayerInFocus;
+			CPlayerPed *pl = (pif < NUMPLAYERS) ? CWorld::Players[pif].m_pPed : nil;
+			if(pspValidUserPtr(pl)){
+				px = (int)pl->GetPosition().x;
+				py = (int)pl->GetPosition().y;
+				pz = (int)pl->GetPosition().z;
+				inVeh = pl->bInVehicle ? 1 : 0;
+			}
+		}
+		char missNames[40];
+		int mnPos = 0;
+		missNames[0] = '\0';
+		{
+			const CRunningScript *s = CTheScripts::pActiveScripts;
+			for(int step = 0; step < 16 && pspValidUserPtr(s); step++){
+				if((s->m_bIsMissionScript || s->m_bMissionFlag) && mnPos < (int)sizeof(missNames) - 10){
+					if(mnPos > 0)
+						missNames[mnPos++] = ',';
+					int added = 0;
+					for(int c = 0; c < 7 && s->m_abScriptName[c] != '\0'; c++){
+						unsigned char ch = (unsigned char)s->m_abScriptName[c];
+						if(ch >= 0x20u && ch <= 0x7Eu){
+							missNames[mnPos++] = (char)ch;
+							added++;
+						}
+					}
+					if(added == 0)
+						missNames[mnPos++] = '?';
+					missNames[mnPos] = '\0';
+				}
+				s = s->next;
+			}
+			if(mnPos == 0)
+				strcpy(missNames, "none");
+		}
+		int req0 = -1;
+		{
+			const CStreamingInfo *rh = CStreaming::ms_startRequestedList.m_next;
+			if(pspValidUserPtr(rh) && rh != &CStreaming::ms_endRequestedList){
+				ptrdiff_t idx = rh - CStreaming::ms_aInfoForModel;
+				if(idx >= 0 && idx < NUMSTREAMINFO)
+					req0 = (int)idx;
+			}
+		}
+		uint32 dAl = pspHeapAllocOps - pspLastFlushAllocOps;
+		uint32 dFr = pspHeapFreeOps - pspLastFlushFreeOps;
+		char b[512];
+		int blen = snprintf(b, sizeof(b),
+			"FREEZE: no frame for %u s (game state %d), frame %u, last part %d (prev %d), main thread status %x wait type %x id %x, "
+			"waiting for the GE %u ms, inside the allocator %d, models requested %d (id0 %d), allocation failures %d, al/fr delta %u/%u, stream %u/%u KB, "
+			"pos (%d,%d,%d) %02d:%02d v:%d miss:%s, lastFree %d KB, lastLargest %d KB\n",
+			(unsigned)(stuck/1000000), (int)gGameState, (unsigned)pspFramesDone, pspLastLap, (int)pspPrevLap, ti.status, ti.waitType, (unsigned)ti.waitId,
+			ge ? (unsigned)((now - ge)/1000) : 0, (int)pspAllocDepth, (int)CStreaming::ms_numModelsRequested, req0, (int)memFailures,
+			(unsigned)dAl, (unsigned)dFr,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024),
+			px, py, pz, (int)CClock::GetHours(), (int)CClock::GetMinutes(), inVeh, missNames,
+			(int)pspCachedFreeKB, (int)pspCachedLargestKB);
+		if(blen >= (int)sizeof(b))
+			b[sizeof(b) - 1] = '\0';
 		pspLogWriteNow(b);
 		{
 			SceUID cfd = sceIoOpen("ms0:/psp_crash.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
@@ -1425,17 +1689,59 @@ int
 pspLargestFreeKB(int capKB)
 {
 	int lo = 0, hi = capKB;
-	while(lo < hi){
-		int mid = (lo + hi + 1)/2;
-		void *p = __real_malloc(mid*1024);
-		if(p){
-			free(p);
-			lo = mid;
-		}else
-			hi = mid - 1;
+		while(lo < hi){
+			int mid = (lo + hi + 1)/2;
+			void *p = __real_malloc(mid*1024);
+			if(p){
+				__real_free(p);
+				lo = mid;
+			}else
+				hi = mid - 1;
+		}
+		pspCachedLargestKB = lo;
+		return lo;
 	}
-	return lo;
-}
+
+	#ifndef N3DS
+	// Probe up to 32 contiguous free blocks (>= 16 KB) on demand (ONLY on ALLOC_FAIL
+	// or cutscene purge, never per frame) and free them in reverse order.
+	static void
+	pspProbeFreeHoles(int top3[3], int *outCnt64, int *outTotalGaps)
+	{
+		top3[0] = top3[1] = top3[2] = 0;
+		int cnt64 = 0, gaps = 0;
+		void *ptrs[32];
+		int nptrs = 0;
+		for(int k = 0; k < 32; k++){
+			int lo = 0, hi = 8192;
+			while(lo < hi){
+				int mid = (lo + hi + 1) / 2;
+				void *p = __real_malloc((size_t)mid * 1024u);
+				if(p){
+					__real_free(p);
+					lo = mid;
+				}else{
+					hi = mid - 1;
+				}
+			}
+			if(lo < 16)
+				break;
+			void *hold = __real_malloc((size_t)lo * 1024u);
+			if(hold == nil)
+				break;
+			ptrs[nptrs++] = hold;
+			if(k < 3)
+				top3[k] = lo;
+			if(lo >= 64)
+				cnt64++;
+			gaps++;
+		}
+		for(int k = nptrs - 1; k >= 0; k--)
+			__real_free(ptrs[k]);
+		if(outCnt64) *outCnt64 = cnt64;
+		if(outTotalGaps) *outTotalGaps = gaps;
+	}
+#endif
 
 // Before a cutscene: the models of the streets around the player are in use
 // (their buildings have RwObjects), so unloading "unused" models can't free
@@ -1508,8 +1814,8 @@ pspAutosaveTick(void)
 		CHud::SetHelpMessage(TheText.Get("PSP_ASV"), false);
 	if(pspAutosaveTest && ++testFrames == 600)
 		pspAutosavePending = true;
-	// autosave taken out (the user's choice): missions don't ask for it any more
-	if(!pspAutosaveTest)
+	// autosave taken out (the user's choice) or locked during Mission Selector test session
+	if(!pspAutosaveTest || pspMissionSelectorUsed)
 		pspAutosavePending = false;
 	if(!pspAutosavePending || gGameState != GS_PLAYING_GAME){
 		calmSince = 0;
@@ -1596,15 +1902,22 @@ pspAutosaveTick(void)
 
 int pspCutsceneForceFree;	// testing aid: "cutscene NAME force"
 void
-pspMakeRoomForCutscene(int needKB)
+pspMakeRoomForCutscene(int needKB, const char *cutName)
 {
 	if(pspHeapTotalKB == 0)
 		return;
+#ifndef N3DS
+	// Reclaim any deferred GE frees safely before probing contiguous heap space
+	rw::psp::geFlushFreesNow();
+#endif
 	pspEnsureFreeMemory(needKB);
+#ifndef N3DS
+	rw::psp::geFlushFreesNow();
+#endif
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
-	char b[160];
-	if(freeKB < needKB || largest < 4096 || pspCutsceneForceFree){
+	char b[288];
+	if(freeKB < needKB || largest < 6144 || pspCutsceneForceFree){
 		int x, y;
 		for(x = 0; x < NUMSECTORS_X; x++)
 			for(y = 0; y < NUMSECTORS_Y; y++){
@@ -1614,13 +1927,150 @@ pspMakeRoomForCutscene(int needKB)
 				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES]);
 				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES_OVERLAP]);
 			}
+#ifndef N3DS
+		{
+			// Also release distant (> 260 m) streamed BIGBuildings across both islands
+			// so pinned island LOD TXDs (e.g. T7099) can coalesce contiguous gaps while
+			// keeping nearby skyline and IslandLOD* (m_ignoreDrawDist) silhouettes intact.
+			CVector pPos = FindPlayerCoors();
+			eLevelName lvls[2] = { LEVEL_BEACH, LEVEL_MAINLAND };
+			for(int li = 0; li < 2; li++){
+				CPtrList &bl = CWorld::GetBigBuildingList(lvls[li]);
+				for(CPtrNode *node = bl.first; node; node = node->next){
+					CEntity *e = (CEntity*)node->item;
+					if(!e || !e->m_rwObject || !e->bStreamBIGBuilding || e->bStreamingDontDelete || e->bImBeingRendered)
+						continue;
+					CBaseModelInfo *mi = CModelInfo::GetModelInfo(e->GetModelIndex());
+					if(mi && mi->IsSimple() && ((CSimpleModelInfo*)mi)->m_ignoreDrawDist)
+						continue;
+					if((e->GetPosition() - pPos).MagnitudeSqr() > SQR(260.0f))
+						e->DeleteRwObject();
+				}
+			}
+		}
+#endif
 		pspEnsureFreeMemory(needKB + 6*1024);
-		snprintf(b, sizeof(b), "memory for the cutscene: %d KB free, largest block %d KB; the streets let go: %d KB free, largest block %d KB\n",
-			freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(8192));
-	}else
-		snprintf(b, sizeof(b), "memory for the cutscene: %d KB free, largest block %d KB\n", freeKB, largest);
+#ifndef N3DS
+		rw::psp::geFlushFreesNow();
+#endif
+		int afterFree = pspFreeHeapKB();
+		int afterLargest = pspLargestFreeKB(8192);
+#ifndef N3DS
+		int hTop[3] = { 0, 0, 0 }, hCnt64 = 0, hGaps = 0;
+		pspProbeFreeHoles(hTop, &hCnt64, &hGaps);
+		snprintf(b, sizeof(b),
+			"CUTSCENE(%s): before free %d KB largest %d KB -> after purge free %d KB largest %d KB (stream %u/%u KB) holes[%d/%d/%d >=64:%d n:%d] ms:%s\n",
+			cutName ? cutName : "?", freeKB, largest, afterFree, afterLargest,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024),
+			hTop[0], hTop[1], hTop[2], hCnt64, hGaps,
+			pspActiveMissionName[0] ? pspActiveMissionName : "-");
+#else
+		snprintf(b, sizeof(b),
+			"CUTSCENE(%s): before free %d KB largest %d KB -> after purge free %d KB largest %d KB (stream %u/%u KB)\n",
+			cutName ? cutName : "?", freeKB, largest, afterFree, afterLargest,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024));
+#endif
+	}else{
+#ifndef N3DS
+		int hTop[3] = { 0, 0, 0 }, hCnt64 = 0, hGaps = 0;
+		pspProbeFreeHoles(hTop, &hCnt64, &hGaps);
+		snprintf(b, sizeof(b),
+			"CUTSCENE(%s): ok free %d KB largest %d KB (stream %u/%u KB) holes[%d/%d/%d >=64:%d n:%d] ms:%s\n",
+			cutName ? cutName : "?", freeKB, largest,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024),
+			hTop[0], hTop[1], hTop[2], hCnt64, hGaps,
+			pspActiveMissionName[0] ? pspActiveMissionName : "-");
+#else
+		snprintf(b, sizeof(b),
+			"CUTSCENE(%s): ok free %d KB largest %d KB (stream %u/%u KB)\n",
+			cutName ? cutName : "?", freeKB, largest,
+			(unsigned)(CStreaming::ms_memoryUsed/1024), (unsigned)(CStreaming::ms_memoryAvailable/1024));
+#endif
+	}
 	pspLog(b);
 	pspLogFlush();
+#ifndef N3DS
+	pspCrashAppendRaw(b, (int)strlen(b));
+	{
+		// Zero-per-frame-cost breakdown of what remains resident in CStreaming
+		// right after cutscene prep so we see what pins the free holes.
+		uint32 dffCrKB = 0, dffCrN = 0, dffRefKB = 0, dffRefN = 0, dffZeroKB = 0, dffZeroN = 0;
+		uint32 txdCrKB = 0, txdCrN = 0, txdRefKB = 0, txdRefN = 0, txdZeroKB = 0, txdZeroN = 0;
+		uint32 colKB = 0, colN = 0, animKB = 0, animN = 0;
+		uint32 bbKB = 0, bbN = 0, soKB = 0, soN = 0, drKB = 0, drN = 0;
+		struct TopRes { int id; uint32 kb; char kind; uint8 fl; int refs; };
+		TopRes top[5];
+		memset(top, 0, sizeof(top));
+		for(int id = 0; id < NUMSTREAMINFO; id++){
+			const CStreamingInfo &si = CStreaming::ms_aInfoForModel[id];
+			if(si.m_loadState != STREAMSTATE_LOADED)
+				continue;
+			uint32 kb = si.m_size * 2u;	// sectors (2048 B) -> KB
+			bool cantRem = (si.m_flags & STREAMFLAGS_CANT_REMOVE) != 0;
+			if(si.m_flags & STREAMFLAGS_SCRIPTOWNED){ soKB += kb; soN++; }
+			if(si.m_flags & STREAMFLAGS_DONT_REMOVE){ drKB += kb; drN++; }
+			char kind = 'D';
+			int refs = 0;
+			if(id < STREAM_OFFSET_TXD){
+				CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+				refs = mi ? mi->GetNumRefs() : 0;
+				if(mi && mi->IsBuilding() && ((CSimpleModelInfo*)mi)->m_isBigBuilding){
+					bbKB += kb;
+					bbN++;
+				}
+				if(cantRem){ dffCrKB += kb; dffCrN++; }
+				else if(refs > 0){ dffRefKB += kb; dffRefN++; }
+				else { dffZeroKB += kb; dffZeroN++; }
+			}else if(id < STREAM_OFFSET_COL){
+				kind = 'T';
+				refs = CTxdStore::GetNumRefs(id - STREAM_OFFSET_TXD);
+				if(cantRem){ txdCrKB += kb; txdCrN++; }
+				else if(refs > 0){ txdRefKB += kb; txdRefN++; }
+				else { txdZeroKB += kb; txdZeroN++; }
+			}else if(id < STREAM_OFFSET_ANIM){
+				kind = 'C';
+				colKB += kb; colN++;
+			}else{
+				kind = 'A';
+				refs = CAnimManager::GetNumRefsToAnimBlock(id - STREAM_OFFSET_ANIM);
+				animKB += kb; animN++;
+			}
+			for(int k = 0; k < 5; k++){
+				if(kb > top[k].kb){
+					for(int j = 4; j > k; j--)
+						top[j] = top[j - 1];
+					top[k].id = id;
+					top[k].kb = kb;
+					top[k].kind = kind;
+					top[k].fl = si.m_flags;
+					top[k].refs = refs;
+					break;
+				}
+			}
+		}
+		PspAudioStats au;
+		memset(&au, 0, sizeof(au));
+		pspGetAudioStats(&au, false);
+		char pb[420];
+		int pl = snprintf(pb, sizeof(pb),
+			"CUTSCENE_PIN(%s): dff[cr:%u(%u) ref:%u(%u) z:%u(%u)] txd[cr:%u(%u) ref:%u(%u) z:%u(%u)] col:%u(%u) anim:%u(%u) sfx:%u/%u bb:%u(%u) so:%u(%u) dr:%u(%u) top5[%c%d:%u(f%x/r%d) %c%d:%u(f%x/r%d) %c%d:%u(f%x/r%d) %c%d:%u(f%x/r%d) %c%d:%u(f%x/r%d)]\n",
+			cutName ? cutName : "?",
+			(unsigned)dffCrKB, (unsigned)dffCrN, (unsigned)dffRefKB, (unsigned)dffRefN, (unsigned)dffZeroKB, (unsigned)dffZeroN,
+			(unsigned)txdCrKB, (unsigned)txdCrN, (unsigned)txdRefKB, (unsigned)txdRefN, (unsigned)txdZeroKB, (unsigned)txdZeroN,
+			(unsigned)colKB, (unsigned)colN, (unsigned)animKB, (unsigned)animN,
+			(unsigned)(au.sfxUsed/1024), (unsigned)(au.sfxTotal/1024),
+			(unsigned)bbKB, (unsigned)bbN, (unsigned)soKB, (unsigned)soN, (unsigned)drKB, (unsigned)drN,
+			top[0].kind ? top[0].kind : '-', top[0].id, (unsigned)top[0].kb, (unsigned)top[0].fl, top[0].refs,
+			top[1].kind ? top[1].kind : '-', top[1].id, (unsigned)top[1].kb, (unsigned)top[1].fl, top[1].refs,
+			top[2].kind ? top[2].kind : '-', top[2].id, (unsigned)top[2].kb, (unsigned)top[2].fl, top[2].refs,
+			top[3].kind ? top[3].kind : '-', top[3].id, (unsigned)top[3].kb, (unsigned)top[3].fl, top[3].refs,
+			top[4].kind ? top[4].kind : '-', top[4].id, (unsigned)top[4].kb, (unsigned)top[4].fl, top[4].refs);
+		if(pl > 0){
+			if(pl >= (int)sizeof(pb)) pl = (int)sizeof(pb) - 1;
+			pspCrashAppendRaw(pb, pl);
+		}
+	}
+#endif
 }
 
 #ifdef N3DS
@@ -1653,17 +2103,22 @@ memoryMaintenance(void)
 	static int lastFailures;
 	static int calmFrames;
 	static int fullBudget;
+	static bool budgetLatched;
 	static uint32 lastAllocOps;
 	(void)lastAllocOps;
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
 	if(memFailures != lastFailures){
-		// An allocation failed: lower streaming ceiling and reclaim via O(1) failure counter.
+		// An allocation failed: lower streaming ceiling and latch it down for this session.
 		lastFailures = memFailures;
 		calmFrames = 0;
-		if(CStreaming::ms_memoryAvailable > 12*1024*1024)
+		budgetLatched = true;
+		if(CStreaming::ms_memoryAvailable > 12*1024*1024){
 			CStreaming::ms_memoryAvailable -= 2*1024*1024;
+			if(CStreaming::ms_memoryAvailable < 12*1024*1024)
+				CStreaming::ms_memoryAvailable = 12*1024*1024;
+		}
 		char b[96];
 		snprintf(b, sizeof(b), "memory: streaming budget lowered to %d KB\n", (int)(CStreaming::ms_memoryAvailable/1024));
 		pspLog(b);
@@ -1677,14 +2132,42 @@ memoryMaintenance(void)
 			      CStreaming::RemoveLeastUsedModel(0))
 				n++;
 		}
-		// 90 s without trouble: give 1 MB back, up to the normal budget
-		if(++calmFrames >= 2700 && CStreaming::ms_memoryAvailable < fullBudget){
+#ifndef N3DS
+		// Proactive contiguous-block guard: once every 120 frames (~4 s, outside active frame
+		// render), verify a single 2 MB contiguous block exists; if not, flush deferred GE frees
+		// and trim least-used streaming models before largestKB can collapse into ALLOC_FAIL.
+		static int probeTick = 0;
+		if(++probeTick >= 120 && !rw::psp::isFrameOpen() && CStreaming::ms_memoryUsed > 10*1024*1024){
+			probeTick = 0;
+			void *probe = __real_malloc(2048 * 1024);
+			if(probe != nil){
+				__real_free(probe);
+				pspLg2mPass++;
+			}else{
+				pspLg2mFail++;
+				rw::psp::geFlushFreesNow();
+				int n = 0;
+				while(n < 24 && CStreaming::ms_memoryUsed > 10*1024*1024 &&
+				      CStreaming::RemoveLeastUsedModel(0))
+					n++;
+				rw::psp::geFlushFreesNow();
+				void *probe2 = __real_malloc(2048 * 1024);
+				if(probe2 != nil){
+					__real_free(probe2);
+				}else if(CStreaming::ms_memoryAvailable > 12*1024*1024){
+					CStreaming::ms_memoryAvailable -= 1024*1024;
+					if(CStreaming::ms_memoryAvailable < 12*1024*1024)
+						CStreaming::ms_memoryAvailable = 12*1024*1024;
+					budgetLatched = true;
+				}
+			}
+		}
+#endif
+		// Keep cap latched down on PSP after any ALLOC_FAIL so fragmented heap stops yo-yoing.
+		if(!budgetLatched && ++calmFrames >= 2700 && CStreaming::ms_memoryAvailable < fullBudget){
 			calmFrames = 0;
 #ifdef N3DS
 			if(pspFreeHeapKB() > MIN_FREE_KB + 4096 && linearSpaceFree() > 6*1024*1024){
-#else
-			if(pspFreeHeapKB() > MIN_FREE_KB + 4096){
-#endif
 				CStreaming::ms_memoryAvailable += 1024*1024;
 				if(CStreaming::ms_memoryAvailable > fullBudget)
 					CStreaming::ms_memoryAvailable = fullBudget;
@@ -1692,10 +2175,369 @@ memoryMaintenance(void)
 				snprintf(b, sizeof(b), "memory: streaming budget raised to %d KB\n", (int)(CStreaming::ms_memoryAvailable/1024));
 				pspLog(b);
 			}
+#endif
 		}
 	}
 	if(emergencyReserve == nil)
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
+}
+
+#ifndef N3DS
+static SceInt64 s_perfLastFrameWide = 0;
+static bool s_perfStartClean = false;
+static bool s_perfWasClean = false;
+static bool s_perfLastFrameClean = false;
+static PspPerfAccum s_perfFrameStartAccum;
+static rw::psp::PspGeStats s_perfFrameStartGe;
+static uint32 s_perfSavedDecUs = 0, s_perfSavedMixUs = 0, s_perfSavedCdUs = 0;
+static uint32 s_perfSavedAllocOps = 0, s_perfSavedFreeOps = 0;
+static uint32 s_perfSavedSfxH = 0, s_perfSavedSfxM = 0, s_perfSavedSfxE = 0;
+static uint32 s_perfPrevDecUs = 0, s_perfPrevMixUs = 0, s_perfPrevCdUs = 0;
+
+static inline bool
+pspIsCleanGameplay(void)
+{
+	extern bool pspCheatMenuOpen(void);
+	return gGameState == GS_PLAYING_GAME &&
+	       !FrontEndMenuManager.m_bMenuActive &&
+	       !CCutsceneMgr::IsRunning() &&
+	       !pspCheatMenuOpen() &&
+	       TheCamera.GetScreenFadeStatus() != FADE_2;
+}
+
+static uint32
+pspReadThreadRunUs(SceUID tid)
+{
+	if(tid < 0)
+		return 0;
+	SceKernelThreadRunStatus st;
+	memset(&st, 0, sizeof(st));
+	st.size = sizeof(st);
+	if(sceKernelReferThreadRunStatus(tid, &st) < 0)
+		return 0;
+	return st.runClocks.low;
+}
+
+static void
+pspPerfResetBaselines(void)
+{
+	PspAudioStats au;
+	memset(&au, 0, sizeof(au));
+	pspGetAudioStats(&au, true);
+	s_perfPrevDecUs = pspReadThreadRunUs((SceUID)au.decodeTid);
+	s_perfPrevMixUs = pspReadThreadRunUs((SceUID)au.mixTid);
+	s_perfPrevCdUs = pspReadThreadRunUs(pspCdThread);
+	pspLastFlushAllocOps = pspHeapAllocOps;
+	pspLastFlushFreeOps = pspHeapFreeOps;
+}
+
+static void
+pspPerfSavePartialBaselines(void)
+{
+	PspAudioStats au;
+	memset(&au, 0, sizeof(au));
+	pspGetAudioStats(&au, true);
+	uint32 nowDecUs = pspReadThreadRunUs((SceUID)au.decodeTid);
+	uint32 nowMixUs = pspReadThreadRunUs((SceUID)au.mixTid);
+	uint32 nowCdUs = pspReadThreadRunUs(pspCdThread);
+	if(au.decodeTid >= 0) s_perfSavedDecUs += nowDecUs - s_perfPrevDecUs;
+	if(au.mixTid >= 0) s_perfSavedMixUs += nowMixUs - s_perfPrevMixUs;
+	if(pspCdThread >= 0) s_perfSavedCdUs += nowCdUs - s_perfPrevCdUs;
+	s_perfPrevDecUs = nowDecUs;
+	s_perfPrevMixUs = nowMixUs;
+	s_perfPrevCdUs = nowCdUs;
+	uint32 curAl = pspHeapAllocOps;
+	uint32 curFr = pspHeapFreeOps;
+	s_perfSavedAllocOps += curAl - pspLastFlushAllocOps;
+	s_perfSavedFreeOps += curFr - pspLastFlushFreeOps;
+	pspLastFlushAllocOps = curAl;
+	pspLastFlushFreeOps = curFr;
+	s_perfSavedSfxH += au.sfxHits;
+	s_perfSavedSfxM += au.sfxMisses;
+	s_perfSavedSfxE += au.sfxEvicts;
+}
+
+static void
+pspPerfRestoreFrame(void)
+{
+	uint32 cap = rw::psp::geStats.geListCap;
+	pspPerfAccum = s_perfFrameStartAccum;
+	rw::psp::geStats = s_perfFrameStartGe;
+	if(cap) rw::psp::geStats.geListCap = cap;
+}
+#endif
+
+void
+pspPerfLogTick(void)
+{
+#ifndef N3DS
+	static SceUID perfFd = -1;
+	static uint32 totalFrames = 0;
+	totalFrames++;
+	uint32 rCur = rw::psp::lastFrameRenderUs;
+	pspPerfAccum.rTotal += rCur;
+	if(rCur > pspPerfAccum.mxR)
+		pspPerfAccum.mxR = rCur;
+	pspPerfAccum.rGeWait += rw::psp::lastFrameGeWaitUs;
+	if(++pspPerfAccum.frames < 120u)
+		return;
+	if(perfFd < 0){
+		perfFd = sceIoOpen("psp_perf.log", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+		if(perfFd >= 0){
+			char hdr[512];
+			int hlen = snprintf(hdr, sizeof(hdr),
+				"CC:%s(mod=0x%08x,st=0x%08x) LOG:ms0:/psp_crash.log\n"
+				"LEGEND: L1=F/FPS/L(W[an/ct/cl/p/v]/Ca/P/Cm/A/St/Sc/Pt/Co/Ot/Rn)/V/R(Rd/Bl[d/f/p]/Ct/Fd/Wt/Sh/Cr/Fx[pr/pt/bl/ot]/2D)/G/H; "
+				"S=ft[min..max]/h<35/35-50/50-67/>67/mx(W/R/St/Sc/2D)/Sw/Mm/OthF/th(D/M/C)/pos/t/w/wl/v/m/c/p/clk; "
+				"D=dc/vtx/tri/tex(sw/up)/geKB(avg/pk/cap)/bk(h/m/r)/cl/ts/env/vv/sk(a/bt/bn)/prt(s/o)/ptL(all/d)/d2(b/s)/ai(r/th)/cp/ray(l/v)/st(u/c/q/r/s)/al(a/f)/af/lg2M/sfx(u/c/h/m/e)/bSt\n",
+				(pspCrashModRes >= 0 && pspCrashStatus >= 0) ? "OK" : "ERR",
+				(unsigned)pspCrashModRes, (unsigned)pspCrashStatus);
+			if(hlen > 0){
+				if(hlen >= (int)sizeof(hdr)) hlen = (int)sizeof(hdr) - 1;
+				sceIoWrite(perfFd, hdr, hlen);
+			}
+		}
+	}
+	if(perfFd >= 0){
+		uint32 n = pspPerfAccum.frames;
+		uint32 div = n * 100u;
+		uint32 sub = pspPerfAccum.lWorld + pspPerfAccum.lCars + pspPerfAccum.lPeds +
+		             pspPerfAccum.lCam + pspPerfAccum.lAudio +
+		             pspPerfAccum.lStream + pspPerfAccum.lScript +
+		             pspPerfAccum.lPart + pspPerfAccum.lCorona;
+		uint32 lotUs = pspPerfAccum.lTotal > sub ? pspPerfAccum.lTotal - sub : 0u;
+		uint32 lw  = pspUsToTenths(pspPerfAccum.lWorld, div);
+		uint32 lc  = pspUsToTenths(pspPerfAccum.lCars, div);
+		uint32 lp  = pspUsToTenths(pspPerfAccum.lPeds, div);
+		uint32 lm  = pspUsToTenths(pspPerfAccum.lCam, div);
+		uint32 la  = pspUsToTenths(pspPerfAccum.lAudio, div);
+		uint32 lst = pspUsToTenths(pspPerfAccum.lStream, div);
+		uint32 lsc = pspUsToTenths(pspPerfAccum.lScript, div);
+		uint32 lpt = pspUsToTenths(pspPerfAccum.lPart, div);
+		uint32 lco = pspUsToTenths(pspPerfAccum.lCorona, div);
+		uint32 lot = pspUsToTenths(lotUs, div);
+		uint32 lrn = pspUsToTenths(pspPerfAccum.lCpuRun, div);
+		uint32 rr  = pspUsToTenths(pspPerfAccum.rRoads, div);
+		uint32 rb  = pspUsToTenths(pspPerfAccum.rBldg, div);
+		uint32 rc  = pspUsToTenths(pspPerfAccum.rCut, div);
+		uint32 rfd = pspUsToTenths(pspPerfAccum.rFade, div);
+		uint32 rwt = pspUsToTenths(pspPerfAccum.rWater, div);
+		uint32 rsh = pspUsToTenths(pspPerfAccum.rShad, div);
+		uint32 rcr = pspUsToTenths(pspPerfAccum.rCorona, div);
+		uint32 rfx = pspUsToTenths(pspPerfAccum.rFx, div);
+		uint32 r2  = pspUsToTenths(pspPerfAccum.r2D, div);
+		uint32 r10 = pspUsToTenths(pspPerfAccum.rTotal, div);
+		uint32 g10 = pspUsToTenths(pspPerfAccum.rGeWait, div);
+		uint32 l10 = pspUsToTenths(pspPerfAccum.lTotal, div);
+		uint32 wan = pspUsToTenths(pspPerfAccum.wAnim, div);
+		uint32 wct = pspUsToTenths(pspPerfAccum.wCtrl, div);
+		uint32 wcl = pspUsToTenths(pspPerfAccum.wColl, div);
+		uint32 wpd = (pspPerfAccum.wPeds + (n >> 1)) / n;
+		uint32 wvh = (pspPerfAccum.wVehs + (n >> 1)) / n;
+		uint32 bld = (pspPerfAccum.blDraws + (n >> 1)) / n;
+		uint32 blf = (pspPerfAccum.blFallback + (n >> 1)) / n;
+		uint32 blp = (pspPerfAccum.blPeds + (n >> 1)) / n;
+		uint32 fpr = pspUsToTenths(pspPerfAccum.fxPre, div);
+		uint32 fpt = pspUsToTenths(pspPerfAccum.fxPart, div);
+		uint32 fbl = pspUsToTenths(pspPerfAccum.fxBlur, div);
+		uint32 fxKnownUs = pspPerfAccum.fxPre + pspPerfAccum.fxPart + pspPerfAccum.fxBlur;
+		uint32 fot = pspUsToTenths(pspPerfAccum.rFx > fxKnownUs ? pspPerfAccum.rFx - fxKnownUs : 0, div);
+		uint32 v10 = pspUsToTenths(pspPerfAccum.vTotal, div);
+		int freeHeapKB = pspFreeHeapKB();
+		if(freeHeapKB >= 0 && freeHeapKB < pspMinFreeHeapKB)
+			pspMinFreeHeapKB = freeHeapKB;
+
+		// Line 2 (S:): ft stats, worst spikes, gap closure, thread CPU deltas, scene context
+		uint32 ftDiv = pspPerfAccum.ftCount ? pspPerfAccum.ftCount * 100u : div;
+		uint32 ftAvg10 = pspUsToTenths(pspPerfAccum.ftSum, ftDiv);
+		uint32 fps10 = ftAvg10 > 0u ? (100000u + (ftAvg10 >> 1)) / ftAvg10 : 0u;
+		uint32 ftMin10 = pspUsToTenths(pspPerfAccum.ftMin, 100u);
+		uint32 ftMax10 = pspUsToTenths(pspPerfAccum.ftMax, 100u);
+		uint32 mxW10   = pspUsToTenths(pspPerfAccum.mxW, 100u);
+		uint32 mxR10   = pspUsToTenths(pspPerfAccum.mxR, 100u);
+		uint32 mxSt10  = pspUsToTenths(pspPerfAccum.mxSt, 100u);
+		uint32 mxSc10  = pspUsToTenths(pspPerfAccum.mxSc, 100u);
+		uint32 mx2D10  = pspUsToTenths(pspPerfAccum.mx2D, 100u);
+		uint32 sw10    = pspUsToTenths(pspPerfAccum.swUs, div);
+		uint32 mm10    = pspUsToTenths(pspPerfAccum.mmUs, div);
+		uint32 knownUs = pspPerfAccum.lTotal + pspPerfAccum.vTotal + pspPerfAccum.rTotal +
+		                 pspPerfAccum.rGeWait + pspPerfAccum.swUs + pspPerfAccum.mmUs;
+		uint32 known10 = pspUsToTenths(knownUs, ftDiv);
+		uint32 othF10  = (ftAvg10 > known10) ? (ftAvg10 - known10) : 0u;
+
+		PspAudioStats au;
+		memset(&au, 0, sizeof(au));
+		pspGetAudioStats(&au, true);
+		uint32 nowDecUs = pspReadThreadRunUs((SceUID)au.decodeTid);
+		uint32 nowMixUs = pspReadThreadRunUs((SceUID)au.mixTid);
+		uint32 nowCdUs  = pspReadThreadRunUs(pspCdThread);
+		uint32 dDecUs   = s_perfSavedDecUs + ((au.decodeTid >= 0) ? (nowDecUs - s_perfPrevDecUs) : 0u);
+		uint32 dMixUs   = s_perfSavedMixUs + ((au.mixTid >= 0) ? (nowMixUs - s_perfPrevMixUs) : 0u);
+		uint32 dCdUs    = s_perfSavedCdUs + ((pspCdThread >= 0) ? (nowCdUs - s_perfPrevCdUs) : 0u);
+		uint32 tDec10   = pspUsToTenths(dDecUs, div);
+		uint32 tMix10   = pspUsToTenths(dMixUs, div);
+		uint32 tCd10    = pspUsToTenths(dCdUs, div);
+		s_perfPrevDecUs = nowDecUs;
+		s_perfPrevMixUs = nowMixUs;
+		s_perfPrevCdUs  = nowCdUs;
+		s_perfSavedDecUs = s_perfSavedMixUs = s_perfSavedCdUs = 0;
+
+		CPlayerPed *pl = FindPlayerPed();
+		CVector pPos = pl ? pl->GetPosition() : TheCamera.GetPosition();
+		int wl = (pl && pl->m_pWanted) ? (int)pl->m_pWanted->GetWantedLevel() : 0;
+		int inVeh = (FindPlayerVehicle() != nil) ? 1 : 0;
+		int onMiss = CTheScripts::IsPlayerOnAMission() ? 1 : 0;
+		int inCut = CCutsceneMgr::IsRunning() ? 1 : 0;
+		int preset = Clamp((int)pspFogPresetMenu, 0, 5);
+		int ht100 = (int)(pspDynHorizonT * 100.0f + 0.5f);
+		if(ht100 < 0) ht100 = 0;
+		if(ht100 > 100) ht100 = 100;
+		int cpuMHz = scePowerGetCpuClockFrequency();
+		int busMHz = scePowerGetBusClockFrequency();
+
+		// Line 3 (D:): GE stats, world/AI/ray/streaming/heap/SFX telemetry
+		rw::psp::PspGeStats gs = rw::psp::geStats;
+		uint32 gsCap = gs.geListCap;
+		memset(&rw::psp::geStats, 0, sizeof(rw::psp::geStats));
+		rw::psp::geStats.geListCap = gsCap;
+
+		uint32 curAl = pspHeapAllocOps;
+		uint32 curFr = pspHeapFreeOps;
+		uint32 dAl = s_perfSavedAllocOps + (curAl - pspLastFlushAllocOps);
+		uint32 dFr = s_perfSavedFreeOps + (curFr - pspLastFlushFreeOps);
+		pspLastFlushAllocOps = curAl;
+		pspLastFlushFreeOps = curFr;
+		s_perfSavedAllocOps = s_perfSavedFreeOps = 0;
+
+		uint32 ptAll10  = (pspPerfAccum.ptLightsSum * 10u + (n >> 1)) / n;
+		uint32 ptDyn10  = (pspPerfAccum.dynPtLightsSum * 10u + (n >> 1)) / n;
+		uint32 ai10     = (pspPerfAccum.pAI * 10u + (n >> 1)) / n;
+		uint32 th10     = (pspPerfAccum.pTh * 10u + (n >> 1)) / n;
+		uint32 cp10     = (pspPerfAccum.cPass * 10u + (n >> 1)) / n;
+		uint32 rLos10   = (pspPerfAccum.rayLos * 10u + (n >> 1)) / n;
+		uint32 rVert10  = (pspPerfAccum.rayVert * 10u + (n >> 1)) / n;
+		uint32 cdR10    = (pspPerfAccum.stReads * 10u + (n >> 1)) / n;
+		uint32 cdSec10  = (pspPerfAccum.stSectors * 10u + (n >> 1)) / n;
+		uint32 al10     = (dAl * 10u + (n >> 1)) / n;
+		uint32 fr10     = (dFr * 10u + (n >> 1)) / n;
+		uint32 sfxH10   = ((s_perfSavedSfxH + au.sfxHits) * 10u + (n >> 1)) / n;
+		uint32 sfxM10   = ((s_perfSavedSfxM + au.sfxMisses) * 10u + (n >> 1)) / n;
+		uint32 sfxE     = s_perfSavedSfxE + au.sfxEvicts;
+		s_perfSavedSfxH = s_perfSavedSfxM = s_perfSavedSfxE = 0;
+
+		char buf[1536];
+		int len = snprintf(buf, sizeof(buf),
+			"F:%u FPS:%d.%d L:%u.%u(W:%u.%u[an:%u.%u ct:%u.%u cl:%u.%u p:%u v:%u] Ca:%u.%u P:%u.%u Cm:%u.%u A:%u.%u St:%u.%u Sc:%u.%u Pt:%u.%u Co:%u.%u Ot:%u.%u Rn:%u.%u) V:%d.%d R:%u.%u(Rd:%u.%u Bl:%u.%u[d:%u f:%u p:%u] Ct:%u.%u Fd:%u.%u Wt:%u.%u Sh:%u.%u Cr:%u.%u Fx:%u.%u[pr:%u.%u pt:%u.%u bl:%u.%u ot:%u.%u] 2D:%u.%u) G:%u.%u H:%d\n"
+			"S: ft:%u.%u[%u.%u..%u.%u] h:%u/%u/%u/%u mx:W%u.%u/R%u.%u/St%u.%u/Sc%u.%u/2D%u.%u Sw:%u.%u Mm:%u.%u OthF:%u.%u th:D%u.%u/M%u.%u/C%u.%u pos:(%d,%d,%d) %02d:%02d w:%d wl:%d v:%d m:%d c:%d p:%d/%d.%02d clk:%d/%d ms:%s\n"
+			"D: dc:%u vtx:%u tri:%u tex:%u/%u geKB:%u/%u(%u) bk:%u/%u/%u cl:%u ts:%u env:%u vv:%u sk:%u/%u/%u prt:%u/%u ptL:%u.%u/%u.%u d2:%u/%u ai:%u.%u/%u.%u cp:%u.%u ray:%u.%u/%u.%u st:%u/%u(%d,%u.%u,%u.%u) al:%u.%u/%u.%u af:%d lg2M:%u/%u sfx:%u/%u(%u.%u/%u.%u/%u) bSt:%d\n",
+			(unsigned)totalFrames,
+			(int)(fps10/10), (int)(fps10%10),
+			(unsigned)(l10/10), (unsigned)(l10%10),
+			(unsigned)(lw/10),  (unsigned)(lw%10),
+			(unsigned)(wan/10), (unsigned)(wan%10),
+			(unsigned)(wct/10), (unsigned)(wct%10),
+			(unsigned)(wcl/10), (unsigned)(wcl%10),
+			(unsigned)wpd, (unsigned)wvh,
+			(unsigned)(lc/10),  (unsigned)(lc%10),
+			(unsigned)(lp/10),  (unsigned)(lp%10),
+			(unsigned)(lm/10),  (unsigned)(lm%10),
+			(unsigned)(la/10),  (unsigned)(la%10),
+			(unsigned)(lst/10), (unsigned)(lst%10),
+			(unsigned)(lsc/10), (unsigned)(lsc%10),
+			(unsigned)(lpt/10), (unsigned)(lpt%10),
+			(unsigned)(lco/10), (unsigned)(lco%10),
+			(unsigned)(lot/10), (unsigned)(lot%10),
+			(unsigned)(lrn/10), (unsigned)(lrn%10),
+			(int)(v10/10), (int)(v10%10),
+			(unsigned)(r10/10), (unsigned)(r10%10),
+			(unsigned)(rr/10),  (unsigned)(rr%10),
+			(unsigned)(rb/10),  (unsigned)(rb%10),
+			(unsigned)bld, (unsigned)blf, (unsigned)blp,
+			(unsigned)(rc/10),  (unsigned)(rc%10),
+			(unsigned)(rfd/10), (unsigned)(rfd%10),
+			(unsigned)(rwt/10), (unsigned)(rwt%10),
+			(unsigned)(rsh/10), (unsigned)(rsh%10),
+			(unsigned)(rcr/10), (unsigned)(rcr%10),
+			(unsigned)(rfx/10), (unsigned)(rfx%10),
+			(unsigned)(fpr/10), (unsigned)(fpr%10),
+			(unsigned)(fpt/10), (unsigned)(fpt%10),
+			(unsigned)(fbl/10), (unsigned)(fbl%10),
+			(unsigned)(fot/10), (unsigned)(fot%10),
+			(unsigned)(r2/10),  (unsigned)(r2%10),
+			(unsigned)(g10/10), (unsigned)(g10%10),
+			freeHeapKB,
+			(unsigned)(ftAvg10/10), (unsigned)(ftAvg10%10),
+			(unsigned)(ftMin10/10), (unsigned)(ftMin10%10),
+			(unsigned)(ftMax10/10), (unsigned)(ftMax10%10),
+			(unsigned)pspPerfAccum.ftH[0], (unsigned)pspPerfAccum.ftH[1],
+			(unsigned)pspPerfAccum.ftH[2], (unsigned)pspPerfAccum.ftH[3],
+			(unsigned)(mxW10/10),  (unsigned)(mxW10%10),
+			(unsigned)(mxR10/10),  (unsigned)(mxR10%10),
+			(unsigned)(mxSt10/10), (unsigned)(mxSt10%10),
+			(unsigned)(mxSc10/10), (unsigned)(mxSc10%10),
+			(unsigned)(mx2D10/10), (unsigned)(mx2D10%10),
+			(unsigned)(sw10/10),   (unsigned)(sw10%10),
+			(unsigned)(mm10/10),   (unsigned)(mm10%10),
+			(unsigned)(othF10/10), (unsigned)(othF10%10),
+			(unsigned)(tDec10/10), (unsigned)(tDec10%10),
+			(unsigned)(tMix10/10), (unsigned)(tMix10%10),
+			(unsigned)(tCd10/10),  (unsigned)(tCd10%10),
+			(int)pPos.x, (int)pPos.y, (int)pPos.z,
+			(int)CClock::GetHours(), (int)CClock::GetMinutes(),
+			(int)CWeather::NewWeatherType, wl, inVeh, onMiss, inCut,
+			preset, ht100/100, ht100%100, cpuMHz, busMHz,
+			pspActiveMissionName[0] ? pspActiveMissionName : "-",
+			(unsigned)((gs.draws + (n >> 1)) / n),
+			(unsigned)((gs.verts + (n >> 1)) / n),
+			(unsigned)((gs.tris + (n >> 1)) / n),
+			(unsigned)((gs.texSw + (n >> 1)) / n),
+			(unsigned)((gs.texUp + (n >> 1)) / n),
+			(unsigned)(gs.geListSum / (n * 1024u)),
+			(unsigned)(gs.geListPeak / 1024u),
+			(unsigned)(gsCap / 1024u),
+			(unsigned)((gs.bakeHits + (n >> 1)) / n),
+			(unsigned)((gs.bakeMisses + (n >> 1)) / n),
+			(unsigned)gs.bakeResets,
+			(unsigned)((gs.clipAtomics + (n >> 1)) / n),
+			(unsigned)((gs.tessAtomics + (n >> 1)) / n),
+			(unsigned)((gs.envDraws + (n >> 1)) / n),
+			(unsigned)((pspPerfAccum.visVeh + (n >> 1)) / n),
+			(unsigned)((gs.skinAtomics + (n >> 1)) / n),
+			(unsigned)((gs.skinBatches + (n >> 1)) / n),
+			(unsigned)((gs.skinBones + (n >> 1)) / n),
+			(unsigned)((pspPerfAccum.prtSpr + (n >> 1)) / n),
+			(unsigned)((pspPerfAccum.prtOth + (n >> 1)) / n),
+			(unsigned)(ptAll10/10), (unsigned)(ptAll10%10),
+			(unsigned)(ptDyn10/10), (unsigned)(ptDyn10%10),
+			(unsigned)((gs.d2Batches + (n >> 1)) / n),
+			(unsigned)((gs.d2Sprites + (n >> 1)) / n),
+			(unsigned)(ai10/10), (unsigned)(ai10%10),
+			(unsigned)(th10/10), (unsigned)(th10%10),
+			(unsigned)(cp10/10), (unsigned)(cp10%10),
+			(unsigned)(rLos10/10), (unsigned)(rLos10%10),
+			(unsigned)(rVert10/10), (unsigned)(rVert10%10),
+			(unsigned)(CStreaming::ms_memoryUsed / 1024u),
+			(unsigned)(CStreaming::ms_memoryAvailable / 1024u),
+			(int)CStreaming::ms_numModelsRequested,
+			(unsigned)(cdR10/10), (unsigned)(cdR10%10),
+			(unsigned)(cdSec10/10), (unsigned)(cdSec10%10),
+			(unsigned)(al10/10), (unsigned)(al10%10),
+			(unsigned)(fr10/10), (unsigned)(fr10%10),
+			(int)memFailures,
+			(unsigned)pspLg2mPass, (unsigned)pspLg2mFail,
+			(unsigned)(au.sfxUsed / 1024u), (unsigned)(au.sfxTotal / 1024u),
+			(unsigned)(sfxH10/10), (unsigned)(sfxH10%10),
+			(unsigned)(sfxM10/10), (unsigned)(sfxM10%10),
+			(unsigned)sfxE,
+			pspMinFreeHeapKB);
+		if(len > 0){
+			if(len >= (int)sizeof(buf))
+				len = (int)sizeof(buf) - 1;
+			sceIoWrite(perfFd, buf, len);
+		}
+	}
+	memset(&pspPerfAccum, 0, sizeof(pspPerfAccum));
+#endif
 }
 void
 psPrintMemory(const char *where)
@@ -2014,16 +2856,29 @@ pspMotionBlurFrame(void)
 	return;
 #endif
 	{
-	static float amount;
 	float target = 0.0f;
 	CVehicle *veh = FindPlayerVehicle();
-	if(pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
-	   !FrontEndMenuManager.m_bMenuActive && pspEmaFrameMs <= 32.0f){
-		// 1 unit per frame is about 180 km/h: from ~70 km/h to full at ~200 km/h
-		float speed = veh->GetMoveSpeed().Magnitude();
-		float t = (speed - 0.4f) / 0.7f;
-		t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-		target = t * (pspTune.motionBlur == 2 ? 165.0f : 110.0f);
+	if(pspTune.motionBlur && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
+	   !FrontEndMenuManager.m_bMenuActive){
+		if(pspTune.motionBlur == 2){
+			// PS2 Trails: continuous Vice City feedback trail on foot or in vehicle,
+			// intensifying slightly at high speed (uses dedicated BLUR_REL eDRAM buffer).
+			target = 92.0f;
+			if(veh){
+				float speedSq = veh->GetMoveSpeed().MagnitudeSqr();
+				if(speedSq > 0.16f){
+					float t = (sqrtf(speedSq) - 0.4f) / 0.7f;
+					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+					target += t * 53.0f;
+				}
+			}
+		}else if(veh && pspEmaFrameMs <= 32.0f){
+			// SPEED (VCS-style): trails that grow with the speed of the player's vehicle
+			float speed = veh->GetMoveSpeed().Magnitude();
+			float t = (speed - 0.4f) / 0.7f;
+			t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+			target = t * 110.0f;
+		}
 	}
 	{
 		// testing aid: autostart.txt "blurtest" keeps the blur on
@@ -2041,11 +2896,11 @@ pspMotionBlurFrame(void)
 		if(blurTest)
 			target = 200.0f;
 	}
-	amount += (target - amount) * 0.12f;	// fades in and out over about half a second
-	if(amount < 4.0f && target == 0.0f)
-		amount = 0.0f;
-	rw::psp::motionBlur((int)amount);
-	pspBlurShown = (int)amount;
+	s_pspBlurAmount += (target - s_pspBlurAmount) * 0.12f;	// fades in and out over about half a second
+	if(s_pspBlurAmount < 4.0f && target == 0.0f)
+		s_pspBlurAmount = 0.0f;
+	rw::psp::motionBlur((int)s_pspBlurAmount);
+	pspBlurShown = (int)s_pspBlurAmount;
 	}
 }
 
@@ -2152,12 +3007,12 @@ psCameraShowRaster(RwCamera *camera)
 		RwCameraShowRaster(camera, nil, rwRASTERFLIPDONTWAIT);
 	// High-precision full-frame timing via 64-bit microsecond clock (includes vblank wait & swap)
 	{
-		static SceInt64 lastFrameWide;
+		static SceInt64 s_hudLastFrameWide;
 		SceInt64 nowWide = sceKernelGetSystemTimeWide();
-		if(lastFrameWide != 0){
-			SceInt64 dtUs = nowWide - lastFrameWide;
-			if(dtUs > 0 && dtUs < 1000000){
-				float frameMs = (float)dtUs * 0.001f;
+		if(s_hudLastFrameWide != 0){
+			SceInt64 hdtUs = nowWide - s_hudLastFrameWide;
+			if(hdtUs > 0 && hdtUs < 1000000){
+				float frameMs = (float)hdtUs * 0.001f;
 				if(pspHudFrameMs <= 0.0f)
 					pspHudFrameMs = frameMs;
 				else
@@ -2165,7 +3020,51 @@ psCameraShowRaster(RwCamera *camera)
 				pspHudFps = pspHudFrameMs > 0.1f ? (1000.0f / pspHudFrameMs) : 0.0f;
 			}
 		}
-		lastFrameWide = nowWide;
+		s_hudLastFrameWide = nowWide;
+#ifndef N3DS
+		bool nowClean = pspIsCleanGameplay();
+		if(s_perfStartClean && nowClean){
+			if(!s_perfWasClean){
+				// First clean gameplay frame after boot/menu/cutscene/fade: establish clean baseline.
+				pspPerfRestoreFrame();
+				pspPerfResetBaselines();
+				s_perfLastFrameWide = nowWide;
+				s_perfWasClean = true;
+				s_perfLastFrameClean = false;
+				pspLastThrottleUs = 0;
+				pspVblThrottleUs = 0;
+			}else{
+				uint32 tAfterFlip = sceKernelGetSystemTimeLow();
+				uint32 endExtra = (tAfterFlip >= rw::psp::geStats.frameListEndUs && (tAfterFlip - rw::psp::geStats.frameListEndUs) < 50000u)
+					? (uint32)(tAfterFlip - rw::psp::geStats.frameListEndUs) : 0u;
+				pspPerfAccum.swUs += rw::psp::geStats.vblankWaitUs + endExtra + pspLastThrottleUs;
+				pspLastThrottleUs = 0;
+				SceInt64 dtUs = nowWide - s_perfLastFrameWide;
+				uint32 udt = (dtUs > 0) ? (dtUs > 30000000 ? 30000000u : (uint32)dtUs) : 0u;
+				pspPerfAccum.ftSum += udt;
+				pspPerfAccum.ftCount++;
+				if(pspPerfAccum.ftMin == 0 || udt < pspPerfAccum.ftMin) pspPerfAccum.ftMin = udt;
+				if(udt > pspPerfAccum.ftMax) pspPerfAccum.ftMax = udt;
+				if(udt < 35000u) pspPerfAccum.ftH[0]++;
+				else if(udt < 50000u) pspPerfAccum.ftH[1]++;
+				else if(udt < 67000u) pspPerfAccum.ftH[2]++;
+				else pspPerfAccum.ftH[3]++;
+				s_perfLastFrameWide = nowWide;
+				s_perfLastFrameClean = true;
+				pspPerfLogTick();
+			}
+		}else{
+			if(s_perfWasClean){
+				pspPerfSavePartialBaselines();
+				s_perfWasClean = false;
+			}
+			pspPerfRestoreFrame();
+			s_perfLastFrameWide = 0;
+			s_perfLastFrameClean = false;
+			pspLastThrottleUs = 0;
+			pspVblThrottleUs = 0;
+		}
+#endif
 	}
 	pspTestShots();	// after the frame's display list is closed
 	extern void pspTourShot(void);
@@ -2202,7 +3101,7 @@ psCameraShowRaster(RwCamera *camera)
 
 				pspTune.fpsTarget = (pspFpsLimitMenu == 1) ? 20 : 30;
 				pspHudFpsVisible = (pspFpsCounterMenu != 0) ? 1 : 0;
-				int fogMode = Clamp((int)pspFogPresetMenu, 0, 3);
+				int fogMode = Clamp((int)pspFogPresetMenu, 0, 5);
 				bool dynFogOn = (fogMode == 3);
 				pspDynamicFogMenu = dynFogOn ? 1 : 0;
 				pspTune.dynamicFog = dynFogOn ? 1 : 0;
@@ -2228,7 +3127,7 @@ psCameraShowRaster(RwCamera *camera)
 					}
 					s_dynHorizonT = Clamp(s_dynHorizonT, 0.0f, 1.0f);
 				}else{
-					s_dynHorizonT = (fogMode == 0) ? 0.35f : (fogMode == 1 ? 0.65f : 1.0f);
+					s_dynHorizonT = (fogMode == 0) ? 0.35f : (fogMode == 1 ? 0.50f : 1.0f);
 				}
 
 				float fgMax = Max(160.0f, pspTune.fgDrawDist);
@@ -2252,15 +3151,20 @@ psCameraShowRaster(RwCamera *camera)
 					activeDens = 0.42f + 0.58f * s_dynHorizonT;
 					activePropPx = 4.5f + (1.0f - s_dynHorizonT) * 2.5f;
 				}else{
-					float targetFg = (fogMode == 0) ? 105.0f : (fogMode == 1 ? 130.0f : 155.0f);
-					float targetLod = (fogMode == 0) ? 200.0f : (fogMode == 1 ? 280.0f : 360.0f);
+					// 0=LOW, 1=MEDIUM (VCS), 2=HIGH, 4=PS2 (580 m + timecyc fog), 5=PC (720 m + crisp fog)
+					static const float kFg[6]   = { 105.0f,  95.0f, 160.0f, 160.0f, 160.0f, 195.0f };
+					static const float kLod[6]  = { 200.0f, 380.0f, 420.0f, 420.0f, 580.0f, 720.0f };
+					static const float kVeh[6]  = {  65.0f,  78.0f, 105.0f, 105.0f, 105.0f, 120.0f };
+					static const float kPed[6]  = {  48.0f,  56.0f,  78.0f,  78.0f,  78.0f,  85.0f };
+					static const float kDens[6] = {  0.75f,  0.90f,  1.00f,  1.00f,  1.00f,  1.00f };
+					static const float kPx[6]   = {   6.0f,   6.2f,   4.0f,   4.0f,   4.0f,   3.0f };
 					float blend = Min(dtSec * 6.0f, 1.0f);
-					activeFg = pspActiveFgDist + (targetFg - pspActiveFgDist) * blend;
-					activeLod = pspActiveLodDist + (targetLod - pspActiveLodDist) * blend;
-					activeVeh = (fogMode == 0) ? 65.0f : (fogMode == 1 ? 85.0f : 100.0f);
-					activePed = (fogMode == 0) ? 48.0f : (fogMode == 1 ? 62.0f : 74.0f);
-					activeDens = (fogMode == 0) ? 0.75f : (fogMode == 1 ? 0.90f : 1.0f);
-					activePropPx = (fogMode == 0) ? 6.0f : (fogMode == 1 ? 5.2f : 4.5f);
+					activeFg = pspActiveFgDist + (kFg[fogMode] - pspActiveFgDist) * blend;
+					activeLod = pspActiveLodDist + (kLod[fogMode] - pspActiveLodDist) * blend;
+					activeVeh = kVeh[fogMode];
+					activePed = kPed[fogMode];
+					activeDens = kDens[fogMode];
+					activePropPx = kPx[fogMode];
 				}
 				if(isAirborne){
 					if(activeFg > 175.0f) activeFg = 175.0f;
@@ -2278,7 +3182,6 @@ psCameraShowRaster(RwCamera *camera)
 				pspPropCullPx = activePropPx;
 				pspDynDrawDistance = activeLod + 10.0f;
 				pspDynDensity = activeDens;
-				pspPerfLogTick();
 			}
 			// a frame much slower than usual: which part of it (log only)
 			static uint32 avgBusy = 10000;
@@ -2449,7 +3352,16 @@ psCameraShowRaster(RwCamera *camera)
 		memset(pspProf, 0, sizeof(pspProf));
 		memset(profPrev, 0, sizeof(profPrev));
 	}
-	memoryMaintenance();
+	{
+		unsigned int pspMm0 = pspTimeUs();
+		memoryMaintenance();
+#ifndef N3DS
+		if(s_perfLastFrameClean)
+			pspPerfAccum.mmUs += pspTimeUs() - pspMm0;
+#else
+		pspPerfAccum.mmUs += pspTimeUs() - pspMm0;
+#endif
+	}
 }
 
 RwImage *
@@ -2530,6 +3442,7 @@ psInitialize(void)
 	_dwOperatingSystemVersion = OS_WINXP;
 
 	FrontEndMenuManager.LoadSettings();
+	pspSyncVisualMenuToTune();
 
 	_dwMemAvailPhys = sceKernelTotalFreeMemSize();
 	debug("Free memory %u, largest block %u\n", (unsigned)sceKernelTotalFreeMemSize(), (unsigned)sceKernelMaxFreeMemSize());
@@ -2924,7 +3837,7 @@ void CapturePad(RwInt32 padID)
 					lDown = true;
 					lUsedStick = false;
 				}
-				if(Abs(sx) > 0.3f || Abs(sy) > 0.3f)
+				if(rHeld || Abs(sx) > 0.3f || Abs(sy) > 0.3f || (b & (PSP_CTRL_START | PSP_CTRL_SELECT)))
 					lUsedStick = true;
 				// L still held after turning: the game's L (camera behind
 				// Tommy) must not bring the camera back
@@ -2932,8 +3845,11 @@ void CapturePad(RwInt32 padID)
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 0;
 			}else if(lDown){
 				lDown = false;
-				if(!lUsedStick)
+				if(!lUsedStick){
 					pspOrbitCam = false;
+					if(pspQoL.quickCam && !aiming && player && !CCutsceneMgr::IsRunning())
+						TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+				}
 			}
 		}
 		prevPad = b;
@@ -3592,7 +4508,10 @@ extern "C" SceUID __real_sceKernelCreateThread(const char *name, SceKernelThread
 extern "C" SceUID
 __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int initPriority, int stackSize, SceUInt attr, SceKernelThreadOptParam *option)
 {
-	return __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	SceUID tid = __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	if(tid >= 0 && pspCdThread < 0 && name != nil && strncmp(name, "pthread", 7) == 0)
+		pspCdThread = tid;
+	return tid;
 }
 
 static int realMain(int argc, char *argv[]);
@@ -3673,6 +4592,15 @@ main(int argc, char *argv[])
 	startWatchdog();
 #ifndef N3DS
 	startCrashCatcher();
+	{
+		char sb[192];
+		int sl = snprintf(sb, sizeof(sb),
+			"=== SESSION: build %s %s, heapTotal %d KB, streamBudget %d KB, CC:%s(0x%08x) ===\n",
+			__DATE__, __TIME__, pspHeapTotalKB, pspStreamingBudget()/1024,
+			(pspCrashModRes >= 0 && pspCrashStatus >= 0) ? "OK" : "ERR",
+			(unsigned)pspCrashModRes);
+		pspCrashAppendRaw(sb, sl);
+	}
 #endif
 	checkGameFiles();
 #if !defined(N3DS) && !defined(PSP_LITE)
@@ -3957,14 +4885,24 @@ main(int argc, char *argv[])
 						unsigned int v = sceDisplayGetVcount();
 						if(v - lastVcount >= vblStep){
 							lastVcount = v;
+							pspLastThrottleUs = pspVblThrottleUs;
+							pspVblThrottleUs = 0;
 							pspFrameStartUs = sceKernelGetSystemTimeLow();
 #ifndef N3DS
 							rw::psp::frameTimingBegin(pspFrameStartUs);
 #endif
 							pspFrameStartRun = pspMainRunUs();
+#ifndef N3DS
+							s_perfFrameStartAccum = pspPerfAccum;
+							s_perfFrameStartGe = rw::psp::geStats;
+							s_perfStartClean = pspIsCleanGameplay();
+#endif
 							RsEventHandler(rsIDLE, (void *)TRUE);
-						}else
+						}else{
+							uint32 tW0 = sceKernelGetSystemTimeLow();
 							sceDisplayWaitVblankStart();	// sleep until the next vblank
+							pspVblThrottleUs += sceKernelGetSystemTimeLow() - tW0;
+						}
 					}
 					break;
 				}

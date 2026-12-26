@@ -30,6 +30,7 @@
 #include "WaterLevel.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include "CutsceneMgr.h"
 #endif
 #include "SurfaceTable.h"
 #include "WaterCreatures.h"
@@ -812,6 +813,8 @@ inline float
 _GetWaterDrawDist()
 {
 #ifdef PSP
+	if ( CCutsceneMgr::IsRunning() )
+		return Min(pspDynDrawDistance + 40.0f, 440.0f);
 	return Min(pspDynDrawDistance + 80.0f, 850.0f);
 #endif
 	if     ( TheCamera.GetPosition().z < 15.0f  ) return 1200.0f;
@@ -834,6 +837,13 @@ _GetWavyDrawDist()
 inline void
 _GetCamBounds(bool *bUseCamStartY, bool *bUseCamEndY, bool *bUseCamStartX, bool *bUseCamEndX)
 {
+#ifdef PSP
+	// On native 16:9 PSP widescreen (85.65 deg HOR+ hFOV, wider during chase cam speed boost),
+	// diagonal camera angles see slightly behind camPos.x/y; clamping sector loops to camPos
+	// slices sharp vertical/horizontal water edges off the viewport. Let IsSphereVisible cull.
+	(void)bUseCamStartY; (void)bUseCamEndY; (void)bUseCamStartX; (void)bUseCamEndX;
+	return;
+#endif
 	if ( TheCamera.GetForward().z > -0.8f )
 	{
 		if ( Abs(TheCamera.GetForward().x) > Abs(TheCamera.GetForward().y) )
@@ -901,6 +911,10 @@ SectorRadius(float fSize)
 {
 	return Sqrt(Pow(fSize, 2) + Pow(fSize, 2));
 }
+
+#if defined(PSP) && !defined(N3DS)
+static bool s_pspAllowWaveLayer = false;
+#endif
 
 void
 CWaterLevel::RenderWater()
@@ -979,10 +993,39 @@ CWaterLevel::RenderWater()
 	WavesCalculatedThisFrame = false;
 #endif
 	
+#ifdef PSP
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSWRAP);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,     (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,    (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+	RwRenderStateSet(rwRENDERSTATECULLMODE,      (void *)rwCULLMODECULLNONE);
+	if ( gpWaterRaster != nil )
+	{
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gpWaterRaster);
+	}
+	else
+	{
+		// Clean fog-tinted fallback if water raster is unavailable (avoids raw sky cutout)
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+		color.red   = (uint8)((int32)color.red   * 6 / 10 + (int32)CTimeCycle::GetFogRed()   * 4 / 10);
+		color.green = (uint8)((int32)color.green * 6 / 10 + (int32)CTimeCycle::GetFogGreen() * 4 / 10);
+		color.blue  = (uint8)((int32)color.blue  * 6 / 10 + (int32)CTimeCycle::GetFogBlue()  * 4 / 10);
+		color.alpha = 255;
+	}
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE,     (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND,      (void *)rwBLENDONE);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND,     (void *)rwBLENDZERO);
+#ifndef N3DS
+	// Keep far opaque/fogged water (>= 180 m and EXTRAHUGE) single-pass so the additive
+	// second wave layer never creates a bright blue band/seam against horizon fog.
+	s_pspAllowWaveLayer = false;
+#endif
+#else
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gpWaterRaster);
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE,     (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATESRCBLEND,      (void *)rwBLENDONE);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND,     (void *)rwBLENDZERO);
+#endif
 	
 	CVector2D camPos(TheCamera.GetPosition().x, TheCamera.GetPosition().y);
 
@@ -1118,12 +1161,14 @@ CWaterLevel::RenderWater()
 	};
 
 	const float invExtraHuge = 1.0f / EXTRAHUGE_SECTOR_SIZE;
-	const float cX0 = WATER_SIGN_X(0.0f) - 1280.0f - WATER_X_OFFSET + EXTRAHUGE_SECTOR_SIZE * 0.5f;
-	const float cY0 = WATER_SIGN_Y(0.0f) - 1280.0f + EXTRAHUGE_SECTOR_SIZE * 0.5f;
-	int32 ehXStart = Clamp((int32)Floor((camPos.x - fHugeSectorMaxRenderDist - cX0) * invExtraHuge), 0, 25);
-	int32 ehXEnd   = Clamp((int32)Ceil ((camPos.x + fHugeSectorMaxRenderDist - cX0) * invExtraHuge), -1, 25);
-	int32 ehYStart = Clamp((int32)Floor((camPos.y - fHugeSectorMaxRenderDist - cY0) * invExtraHuge), 5, 20);
-	int32 ehYEnd   = Clamp((int32)Ceil ((camPos.y + fHugeSectorMaxRenderDist - cY0) * invExtraHuge), 4, 20);
+	const float extraHugeHalf = EXTRAHUGE_SECTOR_SIZE * 0.5f;
+	const float extraHugeCullDist = fHugeSectorMaxRenderDist + extraHugeHalf;
+	const float cX0 = WATER_SIGN_X(0.0f) - 1280.0f - WATER_X_OFFSET + extraHugeHalf;
+	const float cY0 = WATER_SIGN_Y(0.0f) - 1280.0f + extraHugeHalf;
+	int32 ehXStart = Clamp((int32)Floor((camPos.x - extraHugeCullDist - cX0) * invExtraHuge), 0, 25);
+	int32 ehXEnd   = Clamp((int32)Ceil ((camPos.x + extraHugeCullDist - cX0) * invExtraHuge), -1, 25);
+	int32 ehYStart = Clamp((int32)Floor((camPos.y - extraHugeCullDist - cY0) * invExtraHuge), 5, 20);
+	int32 ehYEnd   = Clamp((int32)Ceil ((camPos.y + extraHugeCullDist - cY0) * invExtraHuge), 4, 20);
 
 	if ( ehXStart <= ehXEnd )
 	{
@@ -1131,8 +1176,8 @@ CWaterLevel::RenderWater()
 		{
 			float cy1 = cY0 + float(y) * EXTRAHUGE_SECTOR_SIZE;
 			float cy2 = -cy1;
-			bool doRow1 = !bUseCamStartY && Abs(cy1 - camPos.y) < fHugeSectorMaxRenderDist;
-			bool doRow2 = !bUseCamEndY && Abs(cy2 - camPos.y) < fHugeSectorMaxRenderDist;
+			bool doRow1 = !bUseCamStartY && Abs(cy1 - camPos.y) < extraHugeCullDist;
+			bool doRow2 = !bUseCamEndY && Abs(cy2 - camPos.y) < extraHugeCullDist;
 			if ( !doRow1 && !doRow2 )
 				continue;
 			for ( int32 x = ehXStart; x <= ehXEnd; x++ )
@@ -1148,13 +1193,13 @@ CWaterLevel::RenderWater()
 
 	if ( ehYStart <= ehYEnd )
 	{
-		const float cX20 = -(WATER_SIGN_X(0.0f) - 1280.0f + WATER_X_OFFSET + EXTRAHUGE_SECTOR_SIZE * 0.5f);
+		const float cX20 = -(WATER_SIGN_X(0.0f) - 1280.0f + WATER_X_OFFSET + extraHugeHalf);
 		for ( int32 x = 0; x < 5; x++ )
 		{
 			float cx1 = cX0 + float(x) * EXTRAHUGE_SECTOR_SIZE;
 			float cx2 = cX20 - float(x) * EXTRAHUGE_SECTOR_SIZE;
-			bool doCol1 = !bUseCamStartX && Abs(cx1 - camPos.x) < fHugeSectorMaxRenderDist;
-			bool doCol2 = !bUseCamEndX && Abs(cx2 - camPos.x) < fHugeSectorMaxRenderDist;
+			bool doCol1 = !bUseCamStartX && Abs(cx1 - camPos.x) < extraHugeCullDist;
+			bool doCol2 = !bUseCamEndX && Abs(cx2 - camPos.x) < extraHugeCullDist;
 			if ( !doCol1 && !doCol2 )
 				continue;
 			for ( int32 y = ehYStart; y <= ehYEnd; y++ )
@@ -1240,11 +1285,48 @@ CWaterLevel::RenderTransparentWater(void)
 	WavesCalculatedThisFrame = false;
 #endif
 	
+#ifdef PSP
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSWRAP);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
+	if ( gpWaterRaster != nil )
+	{
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gpWaterRaster);
+	}
+	else
+	{
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+		color.red   = (uint8)((int32)color.red   * 6 / 10 + (int32)CTimeCycle::GetFogRed()   * 4 / 10);
+		color.green = (uint8)((int32)color.green * 6 / 10 + (int32)CTimeCycle::GetFogGreen() * 4 / 10);
+		color.blue  = (uint8)((int32)color.blue  * 6 / 10 + (int32)CTimeCycle::GetFogBlue()  * 4 / 10);
+		color.alpha = 255;
+	}
+	// When detailWater == 0, RenderWater() skips the seabed under-pass; match its opaque
+	// ONE/ZERO blend here so near (< 180 m) 64x64 water never turns translucent onto sky/horizon.
+	if ( pspTune.detailWater )
+	{
+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+	}
+	else
+	{
+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDZERO);
+	}
+#ifndef N3DS
+	s_pspAllowWaveLayer = (gpWaterRaster != nil);
+#endif
+#else
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gpWaterRaster);
 #ifndef PC_WATER
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+#endif
 #endif
 	
 	CVector2D camPos(TheCamera.GetPosition().x, TheCamera.GetPosition().y);
@@ -1437,6 +1519,9 @@ CWaterLevel::RenderTransparentWater(void)
 	}
 	
 	RenderAndEmptyRenderBuffer();
+#if defined(PSP) && !defined(N3DS)
+	s_pspAllowWaveLayer = false;
+#endif
 	
 #ifdef PC_WATER
 	if ( MaskCalculatedThisFrame
@@ -2950,6 +3035,7 @@ CWaterLevel::RenderAndEmptyRenderBuffer()
 		{
 			RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
 #if defined(PSP) && !defined(N3DS)
+			if ( s_pspAllowWaveLayer && !CCutsceneMgr::IsRunning() )
 			{
 				// Second hardware-scrolled counter-angled wave layer via GE GU_TEXTURE matrix (zero CPU UV updates)
 				float t = (float)(CTimer::GetTimeInMilliseconds() & 0x3FFFF) * 0.001f;
